@@ -50,6 +50,17 @@ architectural rules. A board observation does not establish an
 architectural guarantee. Record and investigate disagreement rather
 than choosing a convenient interpretation.
 
+### Measured CCR bit-9 reference discrepancy
+
+ARM-ARM DDI0553B.z §D1.2.9, printed p. 1473, defines CCR bit 9 as
+reserved RES1. PM0264 Rev. 8 §4.3.9, printed p. 198, describes it as
+reserved RES0. The [FLT-05 physical reference note](2026-11-29-ccr-bit9-reference-discrepancy.md)
+records the exact passages, eight agreeing physical CCR readbacks on
+STM32U5A5ZJ revision X, and their scope. The tested value
+`0x00000201` agrees with the Arm definition; bit 10 STKOFHFNMIGN was
+zero. This measured resolution does not alter either published source
+or establish behavior for other implementations.
+
 ## Target applicability
 
 The established board baseline is NUCLEO-U5A5ZJ-Q with STM32U5A5ZJ
