@@ -136,8 +136,8 @@ not proof of later runtime protection settings.
 | `FLT-01-006` | `FLT-01` | `PASS` | On 2026-11-28, two RESET executions repeated all 77 words. Misaligned `LDRD` faulted with `CFSR=0x01000000` while UNALIGN_TRP was clear; the aligned control succeeded and Flash readback matched. [Procedure](2026-11-27-cortex-m33-usagefault-mandatory-alignment-procedure.md); [evidence](records/2026-11-28-cortex-m33-usagefault-mandatory-alignment.md). |
 | `FLT-01-007` | `FLT-01` | `PASS` | On 2026-11-28, two RESET executions repeated all 77 words. The invalid-state branch produced `CFSR=0x00020000` and stacked PC at the even destination `0x0800034E`; Flash readback matched. [Procedure](2026-11-27-cortex-m33-usagefault-invalid-state-procedure.md); [evidence](records/2026-11-28-cortex-m33-usagefault-invalid-state.md). |
 | `FLT-01-008` | `FLT-01` | `PASS` | On 2026-11-28, two independent one-boot RESET executions repeated all 96 words. Each preserved two controlled UDF fault frames, retired both one-shot descriptors, returned through prescribed continuations, and ended in the final SVC frame; Flash readback matched. [Procedure](2026-11-27-cortex-m33-usagefault-repeated-expected-procedure.md); [evidence](records/2026-11-28-cortex-m33-usagefault-repeated-expected.md). |
-| `FLT-04-001` | `FLT-04` | `IMPLEMENTED` | Two statically inspected images share an identical UDF probe and select enabled UsageFault or disabled-UsageFault escalation to HardFault. Physical RESET runs and independent evidence review are pending. [Procedure](2026-11-28-cortex-m33-fault-escalation-usage-procedure.md); [source](fault-escalation/); [campaign](fault-escalation-campaign/README.md). |
-| `FLT-04-002` | `FLT-04` | `IMPLEMENTED` | Two statically inspected images share an identical protected-SRAM read-denial probe and select enabled MemManage or disabled-MemManage escalation to HardFault. Physical RESET runs and independent evidence review are pending. [Procedure](2026-11-28-cortex-m33-fault-escalation-mem-procedure.md); [source](fault-escalation/); [campaign](fault-escalation-campaign/README.md). |
+| `FLT-04-001` | `FLT-04` | `PASS` | On 2026-11-28 EST, two RESET executions per configuration repeated all 82 observed words. The identical UDF probe entered UsageFault when enabled and escalated to HardFault with HFSR.FORCED when disabled, preserving UNDEFINSTR and the UDF PC. Both Flash readbacks matched. [Procedure](2026-11-28-cortex-m33-fault-escalation-usage-procedure.md); [evidence](records/2026-11-28-cortex-m33-fault-escalation-usage.md). |
+| `FLT-04-002` | `FLT-04` | `PASS` | On 2026-11-28 EST, two RESET executions per configuration repeated all 82 observed words. The identical MPU-denied read entered MemManage when enabled and escalated to HardFault with HFSR.FORCED when disabled, preserving DACCVIOL, valid MMFAR, and the load PC. Both Flash readbacks matched. [Procedure](2026-11-28-cortex-m33-fault-escalation-mem-procedure.md); [evidence](records/2026-11-28-cortex-m33-fault-escalation-mem.md). |
 
 The completed [evidence record](records/2026-11-25-cortex-m33-usagefault-undefined-instruction.md)
 identifies committed source revision
@@ -211,7 +211,7 @@ for a family.
 | `FLT-01` | UsageFault classification | `PARTIAL` hardware coverage: `FLT-01-001`–`003` passed UDF entry in selected Thread/PSP and Thread/MSP modes; `FLT-01-004` and `005` passed conditional divide-by-zero and alignment runs; `FLT-01-006` passed mandatory LDRD alignment; `FLT-01-007` passed the selected invalid-state branch; `FLT-01-008` passed two controlled expected-fault returns in one boot. Other UsageFault causes, execution domains, containment, and general operational recovery remain untested. |
 | `FLT-02` | MemManage classification and execution-domain attribution | `PARTIAL`: `HW-003`–`HW-005` classified selected unprivileged access faults; no general attribution or recovery. |
 | `FLT-03` | BusFault classification, including precise and imprecise faults where supported | Planned; applicability of each fault mode to be checked. |
-| `FLT-04` | Fault escalation to HardFault | `FLT-04-001` and `FLT-04-002` are implemented with prospective criteria and static inspection, pending physical execution and evidence review. `HW-003`–`HW-005` observed no escalation for their selected enabled faults. No family-wide escalation result is established. |
+| `FLT-04` | Fault escalation to HardFault | `PARTIAL`: `FLT-04-001` and `FLT-04-002` passed two physical RESET executions per configuration for selected disabled-handler UsageFault and MemManage escalation paths. Other escalation scenarios remain open. `HW-003`–`HW-005` observed no escalation for their selected enabled faults. No family-wide result is established. |
 | `FLT-05` | Stack-limit violations | Planned; none. |
 | `FLT-06` | Exception stacking and unstacking failures | Planned; `HW-002`–`HW-005` and `FLT-01-003` observed ordinary stacking, not failure paths. |
 | `FLT-07` | Faults during interrupt handling, including nested interrupts | Planned; none. |
@@ -247,6 +247,20 @@ evidence. These questions inform the still-open reset/fault realization
 (Q-008) and the formal module boundary (Q-001); the ledger does not settle
 either workbook question. Current evidence is limited to selected,
 controlled, reversible experiments on one board and silicon revision.
+
+Future PIL fault diagnostics must preserve raw fault-address contents
+separately from architectural validity and attribution to a particular
+fault. Interpret MMFAR only with CFSR bit 7 (MMFSR.MMFARVALID), BFAR
+only with CFSR bit 15 (BFSR.BFARVALID), and SFAR only with
+SFSR.SFARVALID in future TrustZone work. Plausible, equal, or
+repeatable raw values are not substitutes for validity; sticky status,
+multiple faults, and non-atomic register reads can complicate attribution.
+Capture syndrome and address data before clearing diagnostic state, and
+represent invalid, unavailable, or ambiguously attributed addresses
+explicitly. The [FLT-04-001 evidence](records/2026-11-28-cortex-m33-fault-escalation-usage.md)
+and [FLT-04-002 evidence](records/2026-11-28-cortex-m33-fault-escalation-mem.md)
+record the motivating raw FAR observations. This is a future design
+constraint, not an implemented PIL or MCL interface change.
 
 ## Evidence convention for future child experiments
 
