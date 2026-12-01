@@ -1,6 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["crates/cryptographic_primitives/kytheros_sha2"]
+members = [
+    "crates/cryptographic_primitives/kytheros_aes",
+    "crates/cryptographic_primitives/kytheros_sha2",
+]
 
 [workspace.package]
 version = "0.1.0"

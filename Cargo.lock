@@ -3,5 +3,9 @@
 version = 4
 
 [[package]]
+name = "kytheros_aes"
+version = "0.1.0"
+
+[[package]]
 name = "kytheros_sha2"
 version = "0.1.0"
