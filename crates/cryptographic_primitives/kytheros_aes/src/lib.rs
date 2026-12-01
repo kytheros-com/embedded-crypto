@@ -9,8 +9,12 @@
 //!
 //! The implementation uses safe Rust, fixed-size arrays, and no allocation.
 //! See the crate README for the round representation and verification scope.
+//! The [GHASH](ghash) and [AES-256-GCM](gcm) modules provide incremental
+//! processing for protected internal buffers.
 
 mod fixslice;
+pub mod gcm;
+pub mod ghash;
 mod sbox;
 
 use fixslice::{Planes, pack, unpack};

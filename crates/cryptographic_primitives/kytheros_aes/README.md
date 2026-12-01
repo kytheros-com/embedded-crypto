@@ -1,5 +1,9 @@
 # Software AES-256 block encryption
 
+See [incremental GHASH and AES-256-GCM](GCM.md) for the mode API, quarantine
+contract, algorithmic bounds, and verification evidence. Measurements
+below refer to the original AES block-only build.
+
 `kytheros_aes` implements forward AES-256 on 16-byte blocks using safe Rust,
 `no_std` and fixed-size storage. The crate has zero dependencies. It implements
 the primitive boundary described in [module interfaces](../../../docs/design/module-interfaces.md).
