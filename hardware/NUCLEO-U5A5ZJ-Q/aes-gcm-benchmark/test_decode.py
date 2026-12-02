@@ -27,12 +27,12 @@ def fixture():
     return bytearray(header + b"".join(records))
 
 
-def fixture_156(status=0):
+def fixture_152(status=0):
     baseline = fixture()
     clock = [
-        156_000_000, 0x03000504, 0, 0xf, 0, 4 << 12, 4, 0x7c000,
-        0x30010481, 0x410fd214, 0, 0x100631, 0x41212, 0x01000039,
-        0, 0x38000, 0, 2, 0x8000,
+        152_000_000, 0x03000504, 0, 0xf, 0, 4 << 12, 4, 0x7c000,
+        0x30010481, 0x410fd214, 0, 0x100631, 0x41202, 0x01000038,
+        0, 0x38000, 0, 2, 0,
     ]
     after = clock.copy()
     after[1] ^= 4  # MSISRDY is no longer relevant after the switch.
@@ -84,15 +84,15 @@ class DecoderTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "provenance"):
             decode(fixture(), "b" * 64)
 
-    def test_156_evidence_and_time(self):
-        rows = decode(fixture_156(), BUILD, use_nominal=True)
+    def test_152_evidence_and_time(self):
+        rows = decode(fixture_152(), BUILD, use_nominal=True)
         self.assertEqual(len(rows), 446)
-        self.assertEqual(rows[2]["nominal_hz"], 156_000_000)
+        self.assertEqual(rows[2]["nominal_hz"], 152_000_000)
         self.assertEqual(rows[2]["raw_median"], 24)
         self.assertEqual(rows[2]["raw_median_seconds_inferred"],
-                         24 / 156_000_000)
+                         24 / 152_000_000)
 
-    def test_156_rejects_bad_clock_or_provenance(self):
+    def test_152_rejects_bad_clock_or_provenance(self):
         changes = {
             0: 1, 1: 1 << 25, 3: 1 << 2, 4: 8, 6: 1,
             7: 1 << 14, 11: 1 << 16, 12: 1 << 4, 13: 1,
@@ -101,17 +101,17 @@ class DecoderTests(unittest.TestCase):
         after_offset = HEADER_V2.size - 19 * 4
         for word, mask in changes.items():
             with self.subTest(word=word):
-                data = fixture_156()
+                data = fixture_152()
                 offset = after_offset + word * 4
                 value, = struct.unpack_from("<I", data, offset)
                 struct.pack_into("<I", data, offset, value ^ mask)
                 with self.assertRaisesRegex(ValueError, "clock evidence"):
                     decode(data, BUILD)
         with self.assertRaisesRegex(ValueError, "provenance"):
-            decode(fixture_156(), "b" * 64)
+            decode(fixture_152(), "b" * 64)
 
     def test_clock_failure_retains_evidence_and_never_exports(self):
-        data = fixture_156(0x10a)
+        data = fixture_152(0x10a)
         with self.assertRaisesRegex(ValueError, r"0x10a, PLL lock.*rcc_cr="):
             decode(data, BUILD)
         with self.assertRaisesRegex(ValueError, "provenance"):
@@ -122,31 +122,36 @@ class DecoderTests(unittest.TestCase):
         src = Path(__file__).with_name("src")
         clock = "".join((src / "clock.rs").read_text().split())
         sequence = (
-            "pll1mboost().div2()", "w.vos().range1()", ".boosten().set_bit()",
-            "set_latency(4)", "w.hpre().div2()", "set_pllfracn(FRAC_Nasu16)",
-            "w.pll1fracen().set_bit()", "w.pll1on().set_bit()",
+            "pll1mboost().div2()", ".pll1fracen().clear_bit()",
+            "w.vos().range1()", ".boosten().set_bit()",
+            "set_latency(4)", "w.hpre().div2()",
+            "write_value(meta::rcc::regs::Plldivr", "w.pll1on().set_bit()",
+            "asm::delay(DWELL_CYCLES)",
             "w.sw().pll()", "asm::delay(DWELL_CYCLES)", "w.hpre().div1()",
         )
         offsets = []
         for token in sequence:
             offsets.append(clock.index(token, offsets[-1] + 1 if offsets else 0))
-        self.assertEqual(offsets, sorted(offsets))
+        self.assertNotIn("set_pllfracn", clock)
+        self.assertNotIn("pll1fracen().set_bit()", clock)
         main = (src / "main.rs").read_text()
         self.assertLess(main.index("if let Err(stage)"),
                         main.index("platform::Timer::start"))
         self.assertLess(main.index("platform::Timer::start"),
                         main.index("vectors::verify"))
 
-    def test_fractional_pll_envelope(self):
+    def test_integer_pll_envelope(self):
         from fractions import Fraction
-        ratio = (58 + Fraction(4096, 8192)) / (3 * 2)
-        self.assertEqual(ratio * 16_000_000, 156_000_000)
+
+        ratio = Fraction(57, 3 * 2)
+        self.assertEqual(ratio * 16_000_000, 152_000_000)
         low, high = (ratio * source for source in (15_650_000, 16_250_000))
-        self.assertEqual((low, high), (152_587_500, 158_437_500))
-        self.assertLess(high, 160_000_000)
-        self.assertLess(high / 2, 80_000_000)
-        # Ready assertion alone does not bound the startup rate to 160 MHz.
-        self.assertGreater(high * Fraction(102, 100), 160_000_000)
+        self.assertEqual((low, high), (148_675_000, 154_375_000))
+        ready_high = high * Fraction(102, 100)
+        self.assertEqual(ready_high, 157_462_500)
+        self.assertLess(ready_high, 160_000_000)
+        self.assertEqual(ready_high / 2, 78_731_250)
+        self.assertLess(ready_high / 2, 80_000_000)
 
     def test_independent_ghash_product(self):
         # SP 800-38D Algorithm 1, using a big-endian 128-bit register.
