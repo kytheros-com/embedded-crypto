@@ -64,7 +64,7 @@ CLOCK_FAILURES = {
 }
 
 
-def inferred_160(clock):
+def inferred_156(clock):
     expected = (
         ("rcc_cr", 0x03000500, 0x03000500),
         ("rcc_cfgr1", 0xf, 0xf),
@@ -72,12 +72,12 @@ def inferred_160(clock):
         ("flash_acr", 0x80f, 4),
         ("pwr_vosr", 0x7c000, 0x7c000),
         ("rcc_icscr3", 0x1f0000, 0x100000),
-        ("rcc_pll1cfgr", 0xffffffff, 0x41202),
-        ("rcc_pll1divr", 0xffffffff, 0x0100003b),
+        ("rcc_pll1cfgr", 0xffffffff, 0x41212),
+        ("rcc_pll1divr", 0xffffffff, 0x01000039),
         ("pwr_cr3", 2, 0),
         ("pwr_svmsr", 0x38002, 0x38000),
         ("ramcfg_m1cr", 0x70000, 0),
-        ("rcc_pll1fracr", 0xfff8, 0),
+        ("rcc_pll1fracr", 0xffffffff, 0x8000),
     )
     if not all(clock[name] & mask == value for name, mask, value in expected):
         return 0
@@ -86,7 +86,8 @@ def inferred_160(clock):
     m = ((cfgr >> 8) & 0xf) + 1
     n = (divr & 0x1ff) + 1
     r = ((divr >> 24) & 0x7f) + 1
-    return 16_000_000 * n // (m * r)
+    frac_n = (clock["rcc_pll1fracr"] >> 3) & 0x1fff
+    return 16_000_000 * (8192 * n + frac_n) // (8192 * m * r)
 
 
 def decode(data, build_id, use_nominal=False):
@@ -122,15 +123,15 @@ def decode(data, build_id, use_nominal=False):
     after = {}
     if version == 2:
         after = dict(zip(names, header[end + 7:]))
-        if (inferred_160(clock) != 160_000_000
-                or inferred_160(after) != 160_000_000
-                or clock["nominal_hz"] != 160_000_000
-                or after["nominal_hz"] != 160_000_000
+        if (inferred_156(clock) != 156_000_000
+                or inferred_156(after) != 156_000_000
+                or clock["nominal_hz"] != 156_000_000
+                or after["nominal_hz"] != 156_000_000
                 or (clock["flash_acr"] ^ after["flash_acr"]) & 0x100
                 or clock["icache_cr"] != after["icache_cr"]
                 or clock["dbg_idcode"] != after["dbg_idcode"]
                 or clock["cpuid"] != after["cpuid"]):
-            raise ValueError("inconsistent 160 MHz clock evidence")
+            raise ValueError("inconsistent 156 MHz clock evidence")
     if (clock["primask"] != 1 or not clock["demcr"] & (1 << 24)
             or clock["dwt_ctrl"] & ((1 << 25) | 1) != 1):
         raise ValueError("unexpected interrupt mask or DWT controls")

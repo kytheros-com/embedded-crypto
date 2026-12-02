@@ -1,4 +1,4 @@
-# STM32U5A5ZJ software AES-256-GCM at nominal 160 MHz
+# STM32U5A5ZJ software AES-256-GCM at nominal 156 MHz
 
 This standalone image starts from board reset on the recorded silicon X,
 Cortex-M33 r0p4 and existing board configuration. The 4 MHz baseline is
@@ -9,15 +9,16 @@ repository architecture and project scope for standalone hardware work.
 
 - Local **RM0456 Rev. 7** §§10.5.1–10.5.4 cover the main LDO, VOS and
   EPOD. §§10.10.3–10.10.4 and 10.10.16 describe the power registers. §§11.4.2,
-  11.4.6, 11.4.9–11.4.10 and §11.8 describe HSI16, PLL1, SYSCLK,
+  11.4.6 (including Figure 42), 11.4.9–11.4.10 and §11.8 describe HSI16, PLL1, SYSCLK,
   prescalers and the PWR and RAMCFG clock gates (§§11.8.29, 11.8.32).
 - RM0456 §7.3.3 Table 54 and §7.9.1 require **four Flash wait states**
-  at 160 MHz with LPM clear. AN5652 Rev. 3 §2.3 Figure 4 gives
+  above 128 MHz through 160 MHz in Range 1 with LPM clear. AN5652 Rev. 3 §2.3 Figure 4 gives
   three for its power-optimization example. Use the reference-manual
   table. RM0456 §6.3.4 Table 47 and §6.6.1 permit SRAM1 at zero wait
   states in Range 1. RM0456 §10.5.4 requires **5 µs** at the
   intermediate rate. AN5766's power section gives 3 µs.
-- Local **DS13543 Rev. 3** §§5.3.9–5.3.10 Tables 74 and 79 cover
+- Local **DS13543 Rev. 3** §5.3.1 Table 33 gives the Range 1 CPU and bus ceilings.
+  §§5.3.9–5.3.10 Tables 74 and 79 cover
   HSI16 tolerance and PLL limits. Local **ES0553 Rev. 6** Table 2
   identifies silicon X. §2.2.13 covers Stop/Standby/Shutdown entry
   with Flash prefetch and four or more wait states. This image
@@ -31,25 +32,44 @@ repository architecture and project scope for standalone hardware work.
 
 ## Clock calculation and deployment review
 
-HSI16 is internal and uses factory calibration with default user trim.
-PLL1 M=3 gives 16/3 MHz, inside the selected 4–8 MHz reference band
-and the DS13543 4–16 MHz input limit. Integer N=60 gives a 320 MHz
-VCO (Range 1 limit 128–544 MHz). Enabled R=2 gives nominal 160 MHz.
-P and Q are disabled. The independent EPOD prescaler divides the
-source by two, giving 8 MHz within the RM0456 4–16 MHz requirement.
-HCLK and CPU clock follow SYSCLK with HPRE=/2 at the intermediate
-step and /1 at completion. The APB dividers and peripheral muxes
+HSI16 uses factory calibration and default user trim. RM0456 §11.4.6
+gives PLL1 VCO = HSI16 / M × (N + FRACN / 8192) and PLL1R = VCO / R.
+This image uses M=3, N=58, FRACN=4096 and R=2. The independent EPOD
+divider is two. P and Q are disabled. APB dividers and peripheral muxes
 retain their reset configuration. Enabled buses follow HCLK.
 
-**Before authorizing deployment, resolve the HSI16 frequency margin.**
-DS13543 Table 74 characterizes HSI16 up to 16.16 MHz at −10 to 100 °C
-and up to 16.25 MHz over the wider junction-temperature range. A fixed
-×10 ratio can yield 161.6 or 162.5 MHz at those endpoints. The
-intermediate HCLK and frequency step are also nominal. This build
-does not establish that actual frequency stays within the 160 MHz
-ceiling and the actual step within 80 MHz. Obtain a vendor-confirmed
-tolerance interpretation or qualify a clock source/configuration with
-sufficient margin before deploying.
+| Quantity | Nominal | From HSI16 endpoints | Required range or ceiling |
+| --- | --- | --- | --- |
+| HSI16 | 16 MHz | 15.65–16.25 MHz | DS13543 Table 74 characterization |
+| PLL reference | 5.333333 MHz | 5.216667–5.416667 MHz | DS13543 Table 79: 4–16 MHz; selected band 4–8 MHz |
+| EPOD input | 8 MHz | 7.825–8.125 MHz | RM0456 §10.5.4: 4–16 MHz |
+| VCO | 312 MHz | 305.175–316.875 MHz | Range 1: 128–544 MHz |
+| PLL1R and final SYSCLK, HCLK and CPU | 156 MHz | 152.5875–158.4375 MHz | Range 1, Flash at 4 WS and SRAM1 at 0 WS: 160 MHz |
+| Intermediate HCLK and final step | 78 MHz | 76.29375–79.21875 MHz | RM0456 §10.5.4: 80 MHz maximum step |
+
+The table propagates the full characterized HSI16 endpoint range
+(−40 to 130 °C junction, subject to the part's own operating limits).
+The stated HSI16 duty cycle of 45–55% fits the PLL input limit of
+10–90%. The divided-MSIS to PLL1R/2 transition is also below 80 MHz
+at settled rates, since the intermediate destination is below 80 MHz.
+The 1,024-cycle dwell exceeds 5 µs even at 160 MHz, while HCLK is
+still divided by two.
+
+**Startup margin still needs qualification before deployment.**
+The settled calculation leaves 1.5625 MHz of headroom at the upper
+HSI16 endpoint. RM0456 §11.4.6 and DS13543 Table 79 note 4 give
+±2% at PLL1RDY assertion. Combining that window with the HSI16 upper
+endpoint gives 161.60625 MHz for PLL1R and 80.803125 MHz at /2.
+PLL1 is not selected at first lock. The firmware holds the CPU on
+divided MSIS for another 1,024-cycle dwell after PLL1RDY, rechecks
+readiness and then uses the separate intermediate dwell. The cited
+references give 65 µs maximum to fractional PLL ready in Table 79,
+but no tighter guaranteed post-ready transient bound or peak jitter
+limit. These dwells give settling time without measuring it. Verify
+that startup settles within the required envelope using vendor
+confirmation or qualified independent clock measurements before
+authorizing deployment. Silicon clock frequency is not independently
+measured by this experiment.
 
 ## Reset sequence and expected register values
 
@@ -59,16 +79,16 @@ terminates without running the benchmark. Masks omit unrelated bits.
 | Step | Action and readback |
 | --- | --- |
 | 1 | Verify die, reset-default MSIS, prescalers, HSI trim and PLL1 disabled. Enable RCC_AHB3ENR.PWREN and RCC_AHB1ENR.RAMCFGEN, read back and issue DSB. Verify PWR_CR3.REGSEL=0 and SVMSR.REGS=0 for reset main LDO. |
-| 2 | Enable HSI16 and confirm RCC_CR & 0x500 = 0x500. While PLL1 and EPOD are off, select HSI16 and set PLL1CFGR=0x00041202, including the booster divider and integer mode. |
+| 2 | Enable HSI16 and confirm RCC_CR & 0x500 = 0x500, then allow 64 core cycles for HSI16 stabilization. While PLL1 and EPOD are off, select HSI16 and set PLL1CFGR=0x00041202, including the booster divider, with FRACEN clear. |
 | 3 | Request VOS=3. Wait for VOSRDY and active Range 1 with ACTVOSRDY. Enable EPOD and wait for BOOSTRDY. VOSR & 0x7c000 = 0x7c000, SVMSR & 0x38002 = 0x38000. |
 | 4 | Check LPM=0. Set and read back FLASH_ACR.LATENCY=4. Verify zero SRAM1 WSC in RAMCFG_M1CR with read access only. DSB/ISB before the transition. |
-| 5 | Set HPRE=/2 and read back 8. Set and verify PLL1DIVR=0x0100003b. Enable PLL1 and wait for RCC_CR & 0x03000500 = 0x03000500. Recheck power, memory and dividers. |
-| 6 | Select PLL1R and wait for CFGR1 & 0xf = 0xf. Execute DSB/ISB and check the intermediate configuration. The bounded decrement-and-branch dwell executes at least 1,024 core cycles, over 6 µs even at 162.5 MHz. Recheck the intermediate state before HPRE=/1. |
-| 7 | Read back final settings after DSB/ISB. CFGR2 & 0x77f = 0, FLASH_ACR & 0x80f = 4, RAMCFG_M1CR & 0x70000 = 0, ICSCR3 & 0x1f0000 = 0x100000, and PLL1FRACR & 0xfff8 = 0. Start DWT/SysTick and run preflight only after this succeeds. |
+| 5 | Set HPRE=/2 and read back 8. Write and verify PLL1DIVR=0x01000039 and PLL1FRACR=0x00008000. Latch FRACEN and verify PLL1CFGR=0x00041212 before enabling PLL1. Wait for RCC_CR & 0x03000500 = 0x03000500. Hold on divided MSIS for 1,024 cycles, then recheck PLL readiness, power, memory and dividers. |
+| 6 | Select PLL1R and wait for CFGR1 & 0xf = 0xf. Execute DSB/ISB and check the intermediate configuration. The bounded decrement-and-branch dwell executes at least 1,024 core cycles, over 6 µs even at 160 MHz. Recheck the intermediate state before HPRE=/1. |
+| 7 | Read back final settings after DSB/ISB. CFGR2 & 0x77f = 0, FLASH_ACR & 0x80f = 4, RAMCFG_M1CR & 0x70000 = 0, ICSCR3 & 0x1f0000 = 0x100000, and PLL1FRACR = 0x00008000. Start DWT/SysTick and run preflight only after this succeeds. |
 
 Clock writes cover the two RCC register-interface gates, HSI16 and PLL1
 controls, SYSCLK/HPRE, VOS/EPOD and Flash ACR latency. The pinned
-stm32-metapac dependency supplies safe register writes for PLL1DIVR
+stm32-metapac dependency supplies safe register writes for PLL1DIVR, PLL1FRACR
 and Flash ACR. Source review found no clock-init writes to Flash
 programming, option-byte, protection, watchdog, DMA, cache or accelerator
 registers. Reset Flash prefetch and instruction cache are both disabled
@@ -109,7 +129,9 @@ with zero records and no crypto preflight. A fault before publication
 can leave an incomplete capture. The decoder verifies build provenance
 before reporting a clock failure and rejects CSV output for failed runs.
 Status bits 1, 2, 4 and 8 retain their baseline meanings. Version 1
-captures remain decodable. The 446 cases and nine samples per case are
+captures remain decodable. The v2 byte layout and capture size are
+unchanged. Decode superseded nominal 160 MHz v2 builds with their own
+matching decoder revision. The 446 cases and nine samples per case are
 preserved. The guard and decoder reject any of the 4,014 samples outside
 1 through 2²⁴−1 cycles. Target measurements are needed to confirm that
 all windows pass. Compare raw medians by case first, then separately
@@ -124,21 +146,21 @@ link map and target/benchmark-build.json together.
 
 | Reviewed Linux release | Value |
 | --- | --- |
-| Build ID | bb67336a25fd36e77b2b9f295ca4752dd95566e43f20383379e1606a9797ae33 |
-| ELF SHA-256 | 1eb1c6dd4c8aa5a0229cfce7ce93e3c159e320f7a9567d4246abce017af35b77 |
-| Flash load starts | 0x08000000, 0x08000258, 0x08009828 |
+| Build ID | 67a9be4411e7725587650d1e96038bd9e9950c66841dd1c3341a293ac6109bd5 |
+| ELF SHA-256 | 434ad2e648d257b47608dd41a584e357f1e1adc09bce32c294edfc4dc1a3462b |
+| Flash load starts | 0x08000000, 0x08000258, 0x080098b4 |
 | Entry and initial MSP | 0x08000259, 0x200c0000 |
-| Flash image | 39,692 bytes through 0x08009b0b |
-| Padded image | 39,696 bytes through 0x08009b0f. Bank 1 pages 0–4, each 8 KiB |
-| Padded image SHA-256 | 3bd1c4d14719832c5306734beda064be28958b21940575f8bc3a1db99d91174c |
+| Flash image | 39,832 bytes through 0x08009b97 |
+| Padded image | 39,840 bytes through 0x08009b9f. Bank 1 pages 0–4, each 8 KiB |
+| Padded image SHA-256 | a3a5359e21c052382e57f0eb1cc80a70ffd756c5c37e32800b10eac69110bf4e |
 | BENCH_RESULTS | 0x20000000, 34,240 bytes (0x85c0) |
 | Zeroed SRAM span | 0x20000000 up to 0x200145cc, exclusive |
 
 GNU readelf, nm and objdump independently checked load segments,
 entry, SRAM symbols and the linked divider/switch/dwell sequence.
-The dwell lowers to a 1,025-iteration decrement/branch loop. The
+Both dwells lower to 1,025-iteration decrement/branch loops. The
 image has no file-backed SRAM data. GNU ARM objcopy and Python
-produced and checked the contiguous/padded image. The seven decoder
+produced and checked the contiguous/padded image. The eight decoder
 and static tests cover version compatibility, provenance, inconsistent
 clock evidence, stage reporting and setup ordering. Rust checks
 include format, 80-column scanning, embedded Clippy and release build.
@@ -156,22 +178,22 @@ selection avoids introducing a large gap to empty RAM sections.
 elf=target/thumbv8m.main-none-eabi/release/stm32u5-aes-gcm-benchmark
 shasum -a 256 "$elf"
 arm-none-eabi-objcopy -O binary --gap-fill 0xff \
-  -j .vector_table -j .text -j .rodata "$elf" aes-gcm-160.raw.bin
-python3 - aes-gcm-160.raw.bin aes-gcm-160.bin <<'PY'
+  -j .vector_table -j .text -j .rodata "$elf" aes-gcm-156.raw.bin
+python3 - aes-gcm-156.raw.bin aes-gcm-156.bin <<'PY'
 from pathlib import Path
 import sys
 data = Path(sys.argv[1]).read_bytes()
 with Path(sys.argv[2]).open("xb") as out:
     out.write(data + b"\xff" * (-len(data) % 16))
 PY
-wc -c aes-gcm-160.bin
-shasum -a 256 aes-gcm-160.bin
+wc -c aes-gcm-156.bin
+shasum -a 256 aes-gcm-156.bin
 ```
 
 ## Human-only programming and two-run procedure
 
 Follow the [board programming and recovery procedure](../FIRMWARE.md).
-Resolve the frequency margin and obtain deployment approval first.
+Resolve the startup margin and obtain deployment approval first.
 Verify device identity, existing option bytes read-only and the
 backup of the currently installed image. Review the page-limited
 erase plan before programming. Keep full-chip erase, option-byte
@@ -181,7 +203,7 @@ to connect under reset and program/verify the contiguous image:
 
 ```sh
 STM32_Programmer_CLI -c port=SWD mode=UR \
-  -d aes-gcm-160.bin 0x08000000 -v
+  -d aes-gcm-156.bin 0x08000000 -v
 ```
 
 1. Disconnect the debugger and reset the board. Let the run finish

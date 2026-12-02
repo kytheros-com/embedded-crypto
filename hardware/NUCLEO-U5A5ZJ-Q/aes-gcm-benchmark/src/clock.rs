@@ -1,4 +1,4 @@
-//! Reset-only clock transition for STM32U5A5. See experimental-160mhz.md.
+//! Reset-only clock transition for STM32U5A5. See experimental-156mhz.md.
 
 use cortex_m::asm;
 use stm32_metapac as meta;
@@ -7,11 +7,23 @@ use stm32u5::stm32u5a5::Peripherals;
 pub const WORDS: usize = 19;
 const HSI_HZ: u32 = 16_000_000;
 const M: u32 = 3;
-const N: u32 = 60;
+const N: u32 = 58;
+const FRAC_SCALE: u64 = 8192;
+const FRAC_N: u32 = 4096;
 const R: u32 = 2;
 const BOOST_DIV: u32 = 2;
-const NOMINAL_HZ: u32 = HSI_HZ * N / (M * R);
-const PLL_CONFIG: u32 = 0x41202;
+const fn vco_scaled(source_hz: u32) -> u64 {
+    source_hz as u64 * (N as u64 * FRAC_SCALE + FRAC_N as u64)
+}
+
+const fn pll_r_hz(source_hz: u32) -> u32 {
+    (vco_scaled(source_hz) / (M as u64 * R as u64 * FRAC_SCALE)) as u32
+}
+
+const NOMINAL_HZ: u32 = pll_r_hz(HSI_HZ);
+const PLL_CONFIG_UNLATCHED: u32 = 0x41202;
+const PLL_CONFIG: u32 = PLL_CONFIG_UNLATCHED | (1 << 4);
+const PLL_FRACTION: u32 = FRAC_N << 3;
 const PLL_DIVIDERS: u32 = ((R - 1) << 24) | (N - 1);
 const WAIT_POLLS: u32 = 100_000;
 
@@ -89,6 +101,9 @@ pub fn initialize(p: &Peripherals) -> Result<(), Failure> {
         Failure::Hsi,
     )?;
 
+    // DS13543 Table 74: allow HSI16 to stabilize at the reset clock.
+    asm::delay(64);
+
     // RM0456 §10.5.4 requires the booster source before the VOS change.
     rcc.pll1cfgr().modify(|_, w| {
         w.pll1src()
@@ -109,7 +124,7 @@ pub fn initialize(p: &Peripherals) -> Result<(), Failure> {
             .enabled()
     });
     require(
-        rcc.pll1cfgr().read().bits() == PLL_CONFIG,
+        rcc.pll1cfgr().read().bits() == PLL_CONFIG_UNLATCHED,
         Failure::PllConfig,
     )?;
 
@@ -144,13 +159,31 @@ pub fn initialize(p: &Peripherals) -> Result<(), Failure> {
         rcc.pll1divr().read().bits() == PLL_DIVIDERS,
         Failure::PllConfig,
     )?;
+    // RM0456 §11.4.6, Fig. 42: write FRACN with FRACEN clear, then
+    // latch it before enabling PLL1. Leave it untouched once enabled.
+    meta::RCC
+        .pll1fracr()
+        .modify(|w| w.set_pllfracn(FRAC_N as u16));
+    require(
+        rcc.pll1fracr().read().bits() == PLL_FRACTION,
+        Failure::PllConfig,
+    )?;
+    rcc.pll1cfgr().modify(|_, w| w.pll1fracen().set_bit());
+    require(
+        rcc.pll1cfgr().read().bits() == PLL_CONFIG,
+        Failure::PllConfig,
+    )?;
     rcc.cr().modify(|_, w| w.pll1on().set_bit());
     require(
         wait(|| rcc.cr().read().bits() & 0x3000000 == 0x3000000),
         Failure::PllLock,
     )?;
+    // Keep executing from divided MSIS after first lock indication.
+    // This adds settling time. PLL1RDY is not a frequency measurement.
+    asm::delay(DWELL_CYCLES);
     require(
-        power_ready(p)
+        rcc.cr().read().bits() & 0x3000500 == 0x3000500
+            && power_ready(p)
             && memory_ready(p)
             && rcc.cfgr2().read().bits() & 0x77f == 8,
         Failure::IntermediateState,
@@ -203,7 +236,7 @@ fn configured(s: &[u32; WORDS], hpre: u32) -> bool {
         && s[14] & 2 == 0
         && s[15] & 0x38002 == 0x38000
         && s[16] & 0x70000 == 0
-        && s[18] & 0xfff8 == 0
+        && s[18] == PLL_FRACTION
 }
 
 pub fn snapshot(p: &Peripherals) -> [u32; WORDS] {
@@ -256,8 +289,16 @@ pub fn unchanged(before: &[u32; WORDS], after: &[u32; WORDS]) -> bool {
 }
 
 const _: () = {
-    assert!(HSI_HZ >= 4_000_000 * M && HSI_HZ <= 8_000_000 * M);
-    assert!(HSI_HZ / BOOST_DIV == 8_000_000);
-    assert!(HSI_HZ * N / M == 320_000_000);
-    assert!(NOMINAL_HZ == 160_000_000);
+    // DS13543 Rev. 3 Tables 74/79, and RM0456 §10.5.4.
+    let hsi_min = 15_650_000;
+    let hsi_max = 16_250_000;
+    assert!(hsi_min >= 4_000_000 * M && hsi_max <= 8_000_000 * M);
+    assert!(hsi_min >= 4_000_000 * BOOST_DIV);
+    assert!(hsi_max <= 16_000_000 * BOOST_DIV);
+    assert!(vco_scaled(hsi_min) >= 128_000_000 * M as u64 * FRAC_SCALE);
+    assert!(vco_scaled(hsi_max) <= 544_000_000 * M as u64 * FRAC_SCALE);
+    assert!(NOMINAL_HZ == 156_000_000);
+    assert!(pll_r_hz(hsi_max) == 158_437_500);
+    assert!(pll_r_hz(hsi_max) < 160_000_000);
+    assert!(pll_r_hz(hsi_max) / 2 < 80_000_000);
 };
