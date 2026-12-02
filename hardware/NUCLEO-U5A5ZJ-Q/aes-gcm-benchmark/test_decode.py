@@ -1,16 +1,18 @@
 """Test the evidence parser with synthetic ABI fixtures, never board data."""
 
+import struct
 import unittest
+from pathlib import Path
 
 from decode import (
-    BOARD, CASES, CAPTURE_SIZE, DONE, HEADER, MAGIC, RECORD, SOURCE, decode,
+    BOARD, CASES, CAPTURE_SIZE, DONE, HEADER, HEADER_V2, MAGIC, RECORD, SOURCE, decode,
 )
 
 BUILD = "a" * 64
 
 
 def fixture():
-    clock = [4_000_000, *([0] * 7), 0x30010481, 0x410fd214,
+    clock = [4_000_000, 4, 0, 0, 0, 4 << 12, 0, 0, 0x30010481, 0x410fd214,
              *([0] * 4), 1, 14, 1 << 24, 1]
     header = HEADER.pack(
         MAGIC, 1, HEADER.size, RECORD.size, DONE, len(CASES), 0, 0xff,
@@ -23,6 +25,25 @@ def fixture():
                lo + 4, lo + 2, lo + 7)
         records.append(RECORD.pack(*case, 9, lo, lo + 3, lo + 7, 0, *raw))
     return bytearray(header + b"".join(records))
+
+
+def fixture_160(status=0):
+    baseline = fixture()
+    clock = [
+        160_000_000, 0x03000504, 0, 0xf, 0, 4 << 12, 4, 0x7c000,
+        0x30010481, 0x410fd214, 0, 0x100631, 0x41202, 0x0100003b,
+        0, 0x38000, 0, 2, 0,
+    ]
+    after = clock.copy()
+    after[1] ^= 4  # MSISRDY is no longer relevant after the switch.
+    after[15] ^= 1 << 4  # PVD status is not a regulator setting.
+    fields = [
+        MAGIC, 2, HEADER_V2.size, RECORD.size, DONE,
+        0 if status else len(CASES), status, 0 if status else 0xff,
+        *clock, 1, 14, 1 << 24, 1,
+        SOURCE.encode(), BOARD.encode(), BUILD.encode(), *after,
+    ]
+    return bytearray(HEADER_V2.pack(*fields) + baseline[HEADER.size:])
 
 
 class DecoderTests(unittest.TestCase):
@@ -63,9 +84,58 @@ class DecoderTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "provenance"):
             decode(fixture(), "b" * 64)
 
+    def test_160_evidence_and_time(self):
+        rows = decode(fixture_160(), BUILD, use_nominal=True)
+        self.assertEqual(len(rows), 446)
+        self.assertEqual(rows[2]["nominal_hz"], 160_000_000)
+        self.assertEqual(rows[2]["raw_median"], 24)
+        self.assertEqual(rows[2]["raw_median_seconds_inferred"],
+                         24 / 160_000_000)
+
+    def test_160_rejects_bad_clock_or_provenance(self):
+        changes = {
+            0: 1, 1: 1 << 25, 3: 1 << 2, 4: 8, 6: 1,
+            7: 1 << 14, 11: 1 << 16, 12: 1 << 12, 13: 1,
+            14: 2, 15: 1 << 15, 16: 1 << 16, 17: 1, 18: 8,
+        }
+        after_offset = HEADER_V2.size - 19 * 4
+        for word, mask in changes.items():
+            with self.subTest(word=word):
+                data = fixture_160()
+                offset = after_offset + word * 4
+                value, = struct.unpack_from("<I", data, offset)
+                struct.pack_into("<I", data, offset, value ^ mask)
+                with self.assertRaisesRegex(ValueError, "clock evidence"):
+                    decode(data, BUILD)
+        with self.assertRaisesRegex(ValueError, "provenance"):
+            decode(fixture_160(), "b" * 64)
+
+    def test_clock_failure_retains_evidence_and_never_exports(self):
+        data = fixture_160(0x10a)
+        with self.assertRaisesRegex(ValueError, r"0x10a, PLL lock.*rcc_cr="):
+            decode(data, BUILD)
+        with self.assertRaisesRegex(ValueError, "provenance"):
+            decode(data, "b" * 64)
+
+    def test_transition_order_in_source(self):
+        # Static ordering check, independent of hardware readiness/timing.
+        src = Path(__file__).with_name("src")
+        clock = "".join((src / "clock.rs").read_text().split())
+        sequence = (
+            "pll1mboost().div2()", "w.vos().range1()", ".boosten().set_bit()",
+            "set_latency(4)", "w.hpre().div2()", "w.pll1on().set_bit()",
+            "w.sw().pll()", "asm::delay(DWELL_CYCLES)", "w.hpre().div1()",
+        )
+        offsets = [clock.index(token) for token in sequence]
+        self.assertEqual(offsets, sorted(offsets))
+        main = (src / "main.rs").read_text()
+        self.assertLess(main.index("if let Err(stage)"),
+                        main.index("platform::Timer::start"))
+        self.assertLess(main.index("platform::Timer::start"),
+                        main.index("vectors::verify"))
+
     def test_independent_ghash_product(self):
         # SP 800-38D Algorithm 1, using a big-endian 128-bit register.
-        from pathlib import Path
         import re
 
         vectors = Path(__file__).with_name("src").joinpath("vectors.rs")

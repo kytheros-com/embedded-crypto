@@ -6,6 +6,11 @@ runtime, its STM32U5A5 peripheral definitions and the pinned software
 measurements and metadata for public fixtures. Human review and a
 separate deployment decision are required.
 
+On the 160 MHz branch, use the [experimental procedure](experimental-160mhz.md)
+for clock setup, SRAM ABI v2, image inspection and deployment review.
+The 4 MHz clock, ABI v1, addresses and capture commands below describe
+the preserved baseline on benchmark/stm32u5-aes-gcm.
+
 ## Build and design references
 
 Run from this directory with Rust 1.98.1 and the

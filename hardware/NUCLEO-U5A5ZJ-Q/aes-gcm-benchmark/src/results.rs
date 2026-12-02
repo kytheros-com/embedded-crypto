@@ -87,17 +87,18 @@ pub struct Results {
     count: u32,
     pub status: u32,
     pub checks: u32,
-    pub clock: [u32; 14],
+    pub clock: [u32; crate::clock::WORDS],
     pub primask: u32,
     overhead: u32,
     pub counter: [u32; 2],
     source: [u8; 40],
     board: [u8; 40],
     build: [u8; 64],
+    pub clock_after: [u32; crate::clock::WORDS],
     records: [Record; RECORDS],
 }
 
-const HEADER_IN_BYTES: usize = 248;
+const HEADER_IN_BYTES: usize = 344;
 const _: () =
     assert!(core::mem::offset_of!(Results, records) == HEADER_IN_BYTES);
 const _: () = assert!(size_of::<Record>() == 76);
@@ -114,13 +115,14 @@ static mut BENCH_RESULTS: Results = Results {
     count: 0,
     status: 0,
     checks: 0,
-    clock: [0; 14],
+    clock: [0; crate::clock::WORDS],
     primask: 0,
     overhead: 0,
     counter: [0; 2],
     source: [0; 40],
     board: [0; 40],
     build: [0; 64],
+    clock_after: [0; crate::clock::WORDS],
     records: [Record::EMPTY; RECORDS],
 };
 
@@ -131,7 +133,7 @@ pub fn run(benchmark: impl FnOnce(&mut Results)) -> ! {
     unsafe {
         let results = &mut *pointer;
         results.magic = MAGIC;
-        results.version = 1;
+        results.version = 2;
         results.header_in_bytes = HEADER_IN_BYTES as u32;
         results.record_in_bytes = size_of::<Record>() as u32;
         results.source = *SOURCE;
