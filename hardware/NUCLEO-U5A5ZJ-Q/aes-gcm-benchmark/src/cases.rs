@@ -1,0 +1,296 @@
+//! Measurement matrix and per-sample result checks.
+
+use kytheros_aes::{
+    Aes256,
+    gcm::{Decryptor, Encryptor},
+    ghash::{Ghash, multiply},
+};
+
+use crate::{
+    platform::Timer,
+    results::{Record, Results, SAMPLES},
+    vectors::{AAD, AES_CT, AES_CT2, AES_KEY, AES_PT, AES_PT2, PRODUCT},
+};
+
+const LENGTHS_IN_BYTES: [usize; 10] =
+    [0, 16, 64, 128, 256, 512, 1024, 1500, 4096, 16384];
+const PAIRS: u32 = 32;
+
+const _: () = {
+    assert!(core::mem::size_of::<Aes256>() == 480);
+    assert!(core::mem::size_of::<Ghash>() == 100);
+    assert!(core::mem::size_of::<Encryptor<'static>>() == 176);
+    assert!(core::mem::size_of::<Decryptor<'static>>() == 176);
+};
+
+pub fn run(
+    results: &mut Results,
+    timer: &mut Timer,
+    message: &mut [u8],
+    ciphertext: &mut [u8],
+    quarantine: &mut [u8],
+) {
+    primitives(results, timer);
+    for length_in_bytes in LENGTHS_IN_BYTES {
+        let message = &mut message[..length_in_bytes];
+        let ciphertext = &mut ciphertext[..length_in_bytes];
+        let quarantine = &mut quarantine[..length_in_bytes];
+        fill(message);
+        hash(results, timer, message);
+        for aad in [&AAD[..0], &AAD[..]] {
+            for update_in_bytes in [0, 7] {
+                gcm(
+                    results,
+                    timer,
+                    message,
+                    ciphertext,
+                    quarantine,
+                    aad,
+                    update_in_bytes,
+                );
+            }
+        }
+    }
+}
+
+fn primitives(results: &mut Results, timer: &mut Timer) {
+    let key = core::hint::black_box(&AES_KEY);
+    let aes = Aes256::new(key);
+    let mut records = [
+        Record::new(0, 0, 0, 0, 1),
+        Record::new(1, 0, 0, 0, 1),
+        Record::new(2, 16, 0, 0, 1),
+        Record::new(3, 32, 0, 0, 1),
+        Record::new(4, 32 * PAIRS as usize, 0, 0, PAIRS),
+        Record::new(5, 16, 0, 0, 1),
+    ];
+    let mut correct = [true; 6];
+    let mut expected_pair = (AES_PT, AES_PT2);
+    for _ in 0..PAIRS {
+        aes.encrypt_block(&mut expected_pair.0);
+        aes.encrypt_block(&mut expected_pair.1);
+    }
+    for _ in 0..SAMPLES {
+        records[0].add(timer.measure(&mut || {}));
+        let mut expanded = None;
+        records[1].add(timer.measure(&mut || {
+            expanded = Some(Aes256::new(key));
+        }));
+        let mut block = AES_PT;
+        expanded.unwrap().encrypt_block(&mut block);
+        correct[1] &= block == AES_CT;
+
+        let mut block = AES_PT;
+        records[2].add(timer.measure(&mut || aes.encrypt_block(&mut block)));
+        correct[2] &= block == AES_CT;
+
+        let mut pair = (AES_PT, AES_PT2);
+        records[3].add(timer.measure(&mut || {
+            aes.encrypt_blocks(&mut pair.0, &mut pair.1);
+        }));
+        correct[3] &= pair == (AES_CT, AES_CT2);
+
+        let mut pair = (AES_PT, AES_PT2);
+        records[4].add(timer.measure(&mut || {
+            for _ in 0..PAIRS {
+                aes.encrypt_blocks(&mut pair.0, &mut pair.1);
+            }
+        }));
+        correct[4] &= pair == expected_pair;
+
+        let mut product = [0; 16];
+        let input = core::hint::black_box(&AES_PT);
+        records[5].add(timer.measure(&mut || {
+            product = multiply(input, &AES_CT);
+        }));
+        correct[5] &= product == PRODUCT;
+    }
+    for (record, correct) in records.into_iter().zip(correct) {
+        results.push(record, correct);
+    }
+}
+
+fn hash(results: &mut Results, timer: &mut Timer, message: &[u8]) {
+    let mut reference = Ghash::new(&AES_CT);
+    reference.update(message);
+    let expected = reference.finalize();
+    for update_in_bytes in [0, 7] {
+        let mut update = Record::new(6, message.len(), 0, update_in_bytes, 1);
+        let mut finalization =
+            Record::new(7, message.len(), 0, update_in_bytes, 1);
+        let mut correct = true;
+        for _ in 0..SAMPLES {
+            let mut hash = Ghash::new(&AES_CT);
+            update.add(timer.measure(&mut || {
+                for chunk in chunks(message, update_in_bytes) {
+                    hash.update(chunk);
+                }
+            }));
+            let mut hash = Some(hash);
+            let mut digest = [0; 16];
+            finalization.add(timer.measure(&mut || {
+                digest = hash.take().unwrap().finalize();
+            }));
+            correct &= digest == expected;
+        }
+        results.push(update, correct);
+        results.push(finalization, correct);
+    }
+}
+
+fn gcm(
+    results: &mut Results,
+    timer: &mut Timer,
+    message: &mut [u8],
+    ciphertext: &mut [u8],
+    quarantine: &mut [u8],
+    aad: &[u8],
+    update_in_bytes: usize,
+) {
+    let key = core::hint::black_box(&AES_KEY);
+    let aes = Aes256::new(key);
+    let iv = &crate::vectors::IV;
+
+    // Untimed contiguous reference using the same primitive. Published
+    // fixtures independently anchor correctness before entering this matrix.
+    fill(ciphertext);
+    let mut enc = Encryptor::new(&aes, iv);
+    enc.update_aad(aad).unwrap();
+    enc.encrypt_in_place(ciphertext).unwrap();
+    let expected = enc.finalize().unwrap();
+
+    let mut records: [Record; 10] = core::array::from_fn(|i| {
+        Record::new(8 + i as u32, message.len(), aad.len(), update_in_bytes, 1)
+    });
+    let mut correct = true;
+    for _ in 0..SAMPLES {
+        fill(message);
+        let mut enc = None;
+        records[0].add(timer.measure(&mut || {
+            enc = Some(Encryptor::new(&aes, iv));
+        }));
+        let mut enc = enc.unwrap();
+        records[1].add(timer.measure(&mut || add_aad(&mut enc, aad)));
+        records[2].add(timer.measure(&mut || {
+            encrypt(&mut enc, message, update_in_bytes);
+        }));
+        let mut tag = [0; 16];
+        records[4].add(timer.measure(&mut || tag = enc.finalize().unwrap()));
+        correct &= message == ciphertext && tag == expected;
+
+        let mut dec = Decryptor::new(&aes, iv);
+        dec_aad(&mut dec, aad);
+        records[3].add(timer.measure(&mut || {
+            decrypt(&mut dec, ciphertext, quarantine, update_in_bytes);
+        }));
+        let mut accepted = false;
+        records[5].add(timer.measure(&mut || {
+            accepted = dec.finalize(&expected).is_ok();
+        }));
+        correct &= accepted && matches_message(quarantine);
+
+        for with_expansion in [false, true] {
+            let index = if with_expansion { 8 } else { 6 };
+            fill(message);
+            records[index].add(timer.measure(&mut || {
+                let expanded;
+                let aes = if with_expansion {
+                    expanded = Aes256::new(key);
+                    &expanded
+                } else {
+                    &aes
+                };
+                let mut enc = Encryptor::new(aes, iv);
+                add_aad(&mut enc, aad);
+                encrypt(&mut enc, message, update_in_bytes);
+                tag = enc.finalize().unwrap();
+            }));
+            correct &= message == ciphertext && tag == expected;
+            records[index + 1].add(timer.measure(&mut || {
+                let expanded;
+                let aes = if with_expansion {
+                    expanded = Aes256::new(key);
+                    &expanded
+                } else {
+                    &aes
+                };
+                let mut dec = Decryptor::new(aes, iv);
+                dec_aad(&mut dec, aad);
+                decrypt(&mut dec, ciphertext, quarantine, update_in_bytes);
+                accepted = dec.finalize(&expected).is_ok();
+            }));
+            correct &= accepted && matches_message(quarantine);
+        }
+    }
+    for record in records {
+        results.push(record, correct);
+    }
+}
+
+fn step(length_in_bytes: usize, update_in_bytes: usize) -> usize {
+    if update_in_bytes == 0 {
+        length_in_bytes.max(1)
+    } else {
+        update_in_bytes
+    }
+}
+
+fn chunks(input: &[u8], update_in_bytes: usize) -> impl Iterator<Item = &[u8]> {
+    input
+        .chunks(step(input.len(), update_in_bytes))
+        .chain(input.is_empty().then_some(input))
+}
+
+fn add_aad(enc: &mut Encryptor<'_>, aad: &[u8]) {
+    for chunk in chunks(aad, 7) {
+        enc.update_aad(chunk).unwrap();
+    }
+}
+
+fn dec_aad(dec: &mut Decryptor<'_>, aad: &[u8]) {
+    for chunk in chunks(aad, 7) {
+        dec.update_aad(chunk).unwrap();
+    }
+}
+
+fn encrypt(enc: &mut Encryptor<'_>, data: &mut [u8], update_in_bytes: usize) {
+    if data.is_empty() {
+        enc.encrypt_in_place(data).unwrap();
+    }
+    let width_in_bytes = step(data.len(), update_in_bytes);
+    for chunk in data.chunks_mut(width_in_bytes) {
+        enc.encrypt_in_place(chunk).unwrap();
+    }
+}
+
+fn decrypt(
+    dec: &mut Decryptor<'_>,
+    input: &[u8],
+    output: &mut [u8],
+    update_in_bytes: usize,
+) {
+    if input.is_empty() {
+        dec.decrypt_into_quarantine(input, output).unwrap();
+    }
+    let width_in_bytes = step(input.len(), update_in_bytes);
+    for (a, b) in input
+        .chunks(width_in_bytes)
+        .zip(output.chunks_mut(width_in_bytes))
+    {
+        dec.decrypt_into_quarantine(a, b).unwrap();
+    }
+}
+
+fn fixture(index: usize) -> u8 {
+    (index as u8).wrapping_mul(73).wrapping_add(19)
+}
+
+fn fill(message: &mut [u8]) {
+    for (index, byte) in message.iter_mut().enumerate() {
+        *byte = fixture(index);
+    }
+}
+
+fn matches_message(message: &[u8]) -> bool {
+    message.iter().copied().eq((0..message.len()).map(fixture))
+}
