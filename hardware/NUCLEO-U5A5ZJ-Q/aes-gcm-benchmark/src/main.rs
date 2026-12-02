@@ -5,6 +5,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 mod cases;
+mod clock;
 mod platform;
 mod results;
 mod vectors;
@@ -29,7 +30,13 @@ fn main() -> ! {
 
     results::run(|results| {
         results.primask = cortex_m::register::primask::read_raw() & 1;
-        results.clock = platform::snapshot();
+        let p = stm32u5::stm32u5a5::Peripherals::take().unwrap();
+        let setup = clock::initialize(&p);
+        results.clock = clock::snapshot(&p);
+        if let Err(stage) = setup {
+            results.status = stage as u32;
+            return;
+        }
         let core = cortex_m::Peripherals::take().unwrap();
         let timer = platform::Timer::start(core);
         results.counter = platform::counter_config();
@@ -43,7 +50,8 @@ fn main() -> ! {
             return;
         }
         cases::run(results, &mut timer, message, ciphertext, quarantine);
-        if results.clock != platform::snapshot() {
+        results.clock_after = clock::snapshot(&p);
+        if !clock::unchanged(&results.clock, &results.clock_after) {
             results.status |= 8;
         }
     })

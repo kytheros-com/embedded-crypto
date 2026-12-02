@@ -4,49 +4,11 @@ use cortex_m::{
     asm,
     peripheral::{DWT, SYST, syst::SystClkSource},
 };
-use stm32u5::stm32u5a5::{DBGMCU, FLASH, PWR, RCC};
-
 pub const LIMIT: u32 = 1 << 24;
 
-pub fn snapshot() -> [u32; 14] {
-    // SAFETY: Read-only access from the sole benchmark entry point.
-    let (rcc, flash, pwr, debug) = unsafe {
-        (RCC::steal(), FLASH::steal(), PWR::steal(), DBGMCU::steal())
-    };
+pub fn cpuid() -> u32 {
     // SAFETY: CPUID is an aligned, read-only Cortex-M33 PPB register.
-    let cpuid = unsafe { core::ptr::read_volatile(0xe000_ed00 as *const u32) };
-    let cr = rcc.cr().read();
-    let icscr1 = rcc.icscr1().read();
-    let cfgr1 = rcc.cfgr1().read();
-    let cfgr2 = rcc.cfgr2().read();
-    let csr = rcc.csr().read();
-    let nominal_hz = if cr.msisrdy().bit_is_set()
-        && cr.msipllen().bit_is_clear()
-        && icscr1.msirgsel().bit_is_clear()
-        && csr.msissrange().bits() == 4
-        && cfgr1.sws().bits() == 0
-        && cfgr2.hpre().bits() < 8
-    {
-        4_000_000
-    } else {
-        0
-    };
-    [
-        nominal_hz,
-        cr.bits(),
-        icscr1.bits(),
-        cfgr1.bits(),
-        cfgr2.bits(),
-        csr.bits(),
-        flash.acr().read().bits(),
-        pwr.vosr().read().bits(),
-        debug.idcode().read().bits(),
-        cpuid,
-        rcc.icscr2().read().bits(),
-        rcc.icscr3().read().bits(),
-        rcc.pll1cfgr().read().bits(),
-        rcc.pll1divr().read().bits(),
-    ]
+    unsafe { core::ptr::read_volatile(0xe000_ed00 as *const u32) }
 }
 
 pub fn counter_config() -> [u32; 2] {

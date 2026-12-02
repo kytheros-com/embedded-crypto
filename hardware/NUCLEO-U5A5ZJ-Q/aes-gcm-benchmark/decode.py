@@ -10,6 +10,7 @@ import re
 import struct
 
 HEADER = struct.Struct("<26I40s40s64s")
+HEADER_V2 = struct.Struct("<31I40s40s64s19I")
 RECORD = struct.Struct("<19I")
 MAGIC = int.from_bytes(b"GCB1", "little")
 DONE = int.from_bytes(b"DONE", "little")
@@ -44,46 +45,115 @@ CASES = tuple(matrix())
 CAPTURE_SIZE = HEADER.size + RECORD.size * len(CASES)
 
 
+CLOCK_NAMES = (
+    "nominal_hz", "rcc_cr", "rcc_icscr1", "rcc_cfgr1", "rcc_cfgr2",
+    "rcc_csr", "flash_acr", "pwr_vosr", "dbg_idcode", "cpuid",
+    "rcc_icscr2", "rcc_icscr3", "rcc_pll1cfgr", "rcc_pll1divr",
+)
+EXTRA_CLOCK_NAMES = (
+    "pwr_cr3", "pwr_svmsr", "ramcfg_m1cr", "icache_cr", "rcc_pll1fracr",
+)
+RUN_NAMES = ("primask", "overhead_median", "demcr", "dwt_ctrl")
+CLOCK_FAILURES = {
+    0x101: "reset state", 0x102: "register clock", 0x103: "regulator",
+    0x104: "HSI16", 0x105: "PLL configuration", 0x106: "voltage",
+    0x107: "EPOD booster", 0x108: "memory latency",
+    0x109: "intermediate divider", 0x10a: "PLL lock",
+    0x10b: "clock source switch", 0x10c: "intermediate state",
+    0x10d: "final state",
+}
+
+
+def inferred_160(clock):
+    expected = (
+        ("rcc_cr", 0x03000500, 0x03000500),
+        ("rcc_cfgr1", 0xf, 0xf),
+        ("rcc_cfgr2", 0x77f, 0),
+        ("flash_acr", 0x80f, 4),
+        ("pwr_vosr", 0x7c000, 0x7c000),
+        ("rcc_icscr3", 0x1f0000, 0x100000),
+        ("rcc_pll1cfgr", 0xffffffff, 0x41202),
+        ("rcc_pll1divr", 0xffffffff, 0x0100003b),
+        ("pwr_cr3", 2, 0),
+        ("pwr_svmsr", 0x38002, 0x38000),
+        ("ramcfg_m1cr", 0x70000, 0),
+        ("rcc_pll1fracr", 0xfff8, 0),
+    )
+    if not all(clock[name] & mask == value for name, mask, value in expected):
+        return 0
+    cfgr = clock["rcc_pll1cfgr"]
+    divr = clock["rcc_pll1divr"]
+    m = ((cfgr >> 8) & 0xf) + 1
+    n = (divr & 0x1ff) + 1
+    r = ((divr >> 24) & 0x7f) + 1
+    return 16_000_000 * n // (m * r)
+
+
 def decode(data, build_id, use_nominal=False):
-    if len(data) != CAPTURE_SIZE:
-        raise ValueError(f"expected {CAPTURE_SIZE} bytes, got {len(data)}")
-    header = HEADER.unpack_from(data)
-    if header[:4] != (MAGIC, 1, HEADER.size, RECORD.size):
+    if len(data) < 16:
+        raise ValueError("capture has too few bytes")
+    magic, version, header_size, record_size = struct.unpack_from("<4I", data)
+    layout = {1: HEADER, 2: HEADER_V2}.get(version)
+    if (magic != MAGIC or layout is None or header_size != layout.size
+            or record_size != RECORD.size):
         raise ValueError("unexpected magic, version or dimensions")
+    expected_size = layout.size + RECORD.size * len(CASES)
+    if len(data) != expected_size:
+        raise ValueError(f"expected {expected_size} bytes, got {len(data)}")
+    header = layout.unpack_from(data)
     _, _, _, _, complete, count, status, checks = header[:8]
     if complete != DONE:
         raise ValueError("benchmark is incomplete")
-    if status or checks != 0xff or count != len(CASES):
-        raise ValueError(f"invalid run: status={status:#x} checks={checks:#x} "
-                         f"count={count}")
-    source, board, build = (s.decode("ascii") for s in header[-3:])
+    names = CLOCK_NAMES + (EXTRA_CLOCK_NAMES if version == 2 else ())
+    end = 8 + len(names)
+    clock = dict(zip(names + RUN_NAMES, header[8:end + 4]))
+    source, board, build = (s.decode("ascii") for s in header[end + 4:end + 7])
     if (source, board, build) != (SOURCE, BOARD, build_id):
         raise ValueError("capture and build provenance differ")
     if not re.fullmatch(r"[0-9a-f]{64}", build):
         raise ValueError("malformed build identifier")
-
-    clock_names = (
-        "nominal_hz", "rcc_cr", "rcc_icscr1", "rcc_cfgr1", "rcc_cfgr2",
-        "rcc_csr", "flash_acr", "pwr_vosr", "dbg_idcode", "cpuid",
-        "rcc_icscr2", "rcc_icscr3", "rcc_pll1cfgr", "rcc_pll1divr",
-        "primask", "overhead_median", "demcr", "dwt_ctrl",
-    )
-    clock = dict(zip(clock_names, header[8:26]))
+    if version == 2 and status in CLOCK_FAILURES:
+        evidence = " ".join(f"{name}={clock[name]:#010x}" for name in names)
+        raise ValueError(f"clock initialization failed ({status:#x}, "
+                         f"{CLOCK_FAILURES[status]}): {evidence}")
+    if status or checks != 0xff or count != len(CASES):
+        raise ValueError(f"invalid run: status={status:#x} checks={checks:#x} "
+                         f"count={count}")
+    after = {}
+    if version == 2:
+        after = dict(zip(names, header[end + 7:]))
+        if (inferred_160(clock) != 160_000_000
+                or inferred_160(after) != 160_000_000
+                or clock["nominal_hz"] != 160_000_000
+                or after["nominal_hz"] != 160_000_000
+                or (clock["flash_acr"] ^ after["flash_acr"]) & 0x100
+                or clock["icache_cr"] != after["icache_cr"]
+                or clock["dbg_idcode"] != after["dbg_idcode"]
+                or clock["cpuid"] != after["cpuid"]):
+            raise ValueError("inconsistent 160 MHz clock evidence")
     if (clock["primask"] != 1 or not clock["demcr"] & (1 << 24)
             or clock["dwt_ctrl"] & ((1 << 25) | 1) != 1):
         raise ValueError("unexpected interrupt mask or DWT controls")
     if (clock["dbg_idcode"] & 0xffff0fff != 0x30010481
             or clock["cpuid"] != 0x410fd214):
         raise ValueError("unexpected die or Cortex-M33 revision")
-    if clock["nominal_hz"] not in (0, 4_000_000):
-        raise ValueError("unexpected nominal frequency")
+    if version == 1:
+        reset_msis = (
+            clock["rcc_cr"] & 0xc == 4
+            and not clock["rcc_icscr1"] & (1 << 23)
+            and (clock["rcc_csr"] >> 12) & 0xf == 4
+            and clock["rcc_cfgr1"] & 0xc == 0
+            and clock["rcc_cfgr2"] & 8 == 0
+        )
+        if clock["nominal_hz"] != (4_000_000 if reset_msis else 0):
+            raise ValueError("inconsistent baseline nominal frequency")
     if use_nominal and not clock["nominal_hz"]:
         raise ValueError("capture has no recognized nominal frequency")
 
     digest = hashlib.sha256(data).hexdigest()
     rows = []
     for i, (case, words) in enumerate(zip(
-        CASES, struct.iter_unpack(RECORD.format, data[HEADER.size:])
+        CASES, struct.iter_unpack(RECORD.format, data[layout.size:])
     )):
         category, n, aad, update, iterations, samples, lo, mid, hi, flags = (
             words[:10]
@@ -111,10 +181,13 @@ def decode(data, build_id, use_nominal=False):
             "raw_median_bytes_per_second_inferred":
                 n * clock["nominal_hz"] / mid if use_nominal and per_byte
                 else None,
+            "raw_median_seconds_inferred":
+                mid / clock["nominal_hz"] if use_nominal else None,
             "frequency_basis": "inferred" if use_nominal else "",
             "correctness_bits": f"{checks:#x}", "record_flags": flags,
             "aes_source": source, "board_source": board, "build_id": build,
-            "capture_sha256": digest, **clock,
+            "capture_sha256": digest, "results_version": version, **clock,
+            **{f"after_{name}": value for name, value in after.items()},
         })
     return rows
 
