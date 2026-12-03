@@ -8,6 +8,7 @@ mod cases;
 mod clock;
 mod platform;
 mod results;
+mod timing;
 mod vectors;
 
 use core::panic::PanicInfo;
