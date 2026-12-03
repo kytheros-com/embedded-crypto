@@ -2,6 +2,11 @@
 
 fn main() {
     println!("cargo:rerun-if-changed=memory.x");
+    println!("cargo:rerun-if-changed=retained.x");
+    println!(
+        "cargo:rustc-link-arg-bin={0}=-Tretained.x",
+        env!("CARGO_PKG_NAME")
+    );
     println!("cargo:rerun-if-env-changed=BENCH_BUILD_ID");
     println!("cargo:rustc-link-search={}", env!("CARGO_MANIFEST_DIR"));
     println!(

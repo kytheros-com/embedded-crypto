@@ -11,11 +11,13 @@ import runpy
 from statistics import median
 import struct
 import uuid
+import zlib
 
 HERE = Path(__file__).resolve().parent
 SOFTWARE = runpy.run_path(str(HERE.parent / "aes-gcm-benchmark/decode.py"))
 CLOCKS = SOFTWARE["CLOCK_NAMES"] + SOFTWARE["EXTRA_CLOCK_NAMES"]
-HEADER = 73
+LEGACY_HEADER = 73
+HEADER = 76
 RECORD = 13
 SIZES = (0, 16, 64, 128, 256, 512, 1024, 1500, 4096, 16384)
 CASES = [(0, 0, 0, 0), (1, 0, 0, 0), (2, 16, 0, 0)] + [
@@ -23,7 +25,10 @@ CASES = [(0, 0, 0, 0), (1, 0, 0, 0), (2, 16, 0, 0)] + [
     for size in SIZES for aad in (0, 20) for dec in (0, 1)
     for category in range(3, 8)
 ]
-WORDS = struct.Struct(f"<{HEADER + RECORD * len(CASES)}I")
+FORMATS = {
+    version: (header, struct.Struct(f"<{header + RECORD * len(CASES)}I"))
+    for version, header in ((1, LEGACY_HEADER), (2, HEADER))
+}
 NAMES = ("empty", "setup_key", "ecb", "gcm_init_aad", "gcm_payload",
          "gcm_final", "gcm_loaded_key", "gcm_full")
 
@@ -53,11 +58,39 @@ def build_identity(metadata, elf):
     return identity
 
 
+def execution(values, version):
+    scheme, state, reset = values[8:11]
+    if version == 1:
+        if (scheme, state) != (1, 0):
+            raise ValueError("invalid legacy execution evidence")
+        return "", "host_only"
+    lo, hi, checksum = values[73:76]
+    sequence = lo | (hi << 32)
+    warm = bool(reset & 0x14000000) and not reset & 0xea000000
+    if (scheme != 1 or not values[17] & (1 << 15)
+            or checksum != zlib.crc32(struct.pack("<5I",
+                                                  scheme, state, reset, lo, hi))):
+        raise ValueError("invalid retained execution evidence")
+    if state == 1 and sequence == 1:
+        return sequence, "new"
+    if state == 2 and sequence >= 3 and warm:
+        return sequence, "continued"
+    if state == 3 and sequence >= 2 and warm:
+        return sequence, "recovered"
+    raise ValueError("inconsistent retained sequence, state, or reset cause")
+
+
 def decode(data, build_id, capture_id):
-    if len(data) != WORDS.size:
-        raise ValueError(f"capture size must be {WORDS.size} bytes")
-    values = WORDS.unpack(data)
-    if values[:4] != (word(b"FAG1"), 1, HEADER * 4, RECORD * 4):
+    if len(data) < 16:
+        raise ValueError("truncated evidence header")
+    _, version = struct.unpack_from("<2I", data)
+    if version not in FORMATS:
+        raise ValueError("unsupported evidence version")
+    header, layout = FORMATS[version]
+    if len(data) != layout.size:
+        raise ValueError(f"capture size must be {layout.size} bytes")
+    values = layout.unpack(data)
+    if values[:4] != (word(b"FAG1"), version, header * 4, RECORD * 4):
         raise ValueError("invalid evidence ABI")
     if values[4] != word(b"DONE"):
         raise ValueError("incomplete capture")
@@ -66,8 +99,9 @@ def decode(data, build_id, capture_id):
                          f"diagnostics {values[13:16]}")
     if values[5] != len(CASES) or values[7] != 0x3f:
         raise ValueError("incomplete matrix or failed correctness checks")
-    if values[8:10] != (1, 0) or values[18] or not values[10] & 0xfe000000:
-        raise ValueError("invalid execution evidence")
+    if values[18] or not values[10] & 0xfe000000:
+        raise ValueError("invalid reset or sample evidence")
+    sequence, state = execution(values, version)
     if values[16] != 1 or values[17] & (1 << 31):
         raise ValueError("unexpected PRIMASK or TrustZone setting")
     if not values[11] & (1 << 24) or values[12] & ((1 << 25) | 1) != 1:
@@ -90,7 +124,7 @@ def decode(data, build_id, capture_id):
     capture_sha = digest(data)
     rows = []
     for i, (category, size, aad, dec) in enumerate(CASES):
-        offset = HEADER + i * RECORD
+        offset = header + i * RECORD
         record = values[offset:offset + RECORD]
         if record[:4] != (category, size, aad, dec):
             raise ValueError(f"invalid descriptor for record {i}")
@@ -101,6 +135,8 @@ def decode(data, build_id, capture_id):
         rows.append({
             "capture_id": str(capture_id), "capture_sha256": capture_sha,
             "build_id": build_id, "reset_csr": f"{values[10]:08x}",
+            "abi_version": version, "execution_sequence": sequence,
+            "counter_state": state,
             "operation": NAMES[category], "decrypt": dec,
             "payload_bytes": size, "aad_bytes": aad,
             "minimum": min(samples), "median": mid, "maximum": max(samples),

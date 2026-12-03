@@ -1,47 +1,58 @@
-# Static verification of the fast AES benchmark ELF
+# Static verification of the retained-counter benchmark ELF
 
 The inspected [ELF](target/thumbv8m.main-none-eabi/release/stm32u5-fast-aes-gcm-benchmark),
 [linker map](benchmark.map), and [build metadata](target/benchmark-build.json)
-are local build artifacts. This inspection is for human review before a
-separate deployment decision.
+are local build artifacts for human review.
 
-- Build ID `5ffad8328fdd507ff62b585daa1a02aff639390b6a4e068c83b73d4fab7324ca`
-- ELF SHA-256 `6487d5a63e4710160cd960b11e4b770ae10f49de11b57c7ae657a0f8829ca62a`
-- Rust 1.98.1, `thumbv8m.main-none-eabi`, release profile with fat LTO
+- Build ID `7ae9166e56398f82c93713c7d67856e5abae9a07234c20886d4415d7957b1e94`
+- ELF SHA-256 `21316afdc5af9303e56fc05b39ad6178d867fb0e938b0d2c9791e217708bf1d4`
+- Rust 1.98.1 on `thumbv8m.main-none-eabi`, release with fat LTO
 
-`readelf -W -l -A` identified a little-endian ARM executable for
-Armv8-M Mainline, with Thumb entry `0x08000259`. The load ranges below
-use exclusive end addresses.
+`readelf -W -l -S`, `nm -S`, and the linker map agree on the ranges
+below. The ends are exclusive.
 
-| Region | Start | End |
-| --- | --- | --- |
-| Flash vector table | `0x08000000` | `0x08000258` |
-| Flash code | `0x08000258` | `0x08005fc8` |
-| Flash read-only data | `0x08005fc8` | `0x08006118` |
-| SRAM1 zero-initialized data | `0x20000000` | `0x2000ea70` |
-| Linker stack region | `0x2000ea70` | `0x200c0000` |
+| Region | Start | End | ELF load file bytes |
+| --- | --- | --- | --- |
+| Flash vector table | `0x08000000` | `0x08000258` | `0x258` |
+| Flash code | `0x08000258` | `0x0800637c` | `0x6124` |
+| Flash read-only data | `0x0800637c` | `0x080064cc` | `0x150` |
+| SRAM1 `.bss` | `0x20000000` | `0x2000ea7c` | 0 |
+| Ordinary RAM available to stack | `0x2000ea7c` | `0x200bffc0` | — |
+| SRAM1 `.noinit.counter` | `0x200bffc0` | `0x200c0000` | 0 |
 
-There is no initialized SRAM load data. `nm -S --defined-only`
-placed `FAST_AES_RESULTS` at `0x2000c00c`, size `0x2a60` (10,848
-bytes), in the zero-initialized region. The span ends at
-`0x2000ea6c`. Capture addresses are specific to this ELF. The stack
-range describes linker allocation. Stack high-water use was not measured.
+The retained section is `SHT_NOBITS`, writable and allocatable (`WA`),
+with alignment eight. It has its own `RW PT_LOAD` segment with
+`p_filesz=0` and `p_memsz=0x40`. The map places
+`__execution_journal` and `__execution_journal_end` at its boundaries.
+The reserved address range is separate from ordinary RAM in
+`memory.x`. An ELF loader may zero a memory-only load segment even
+though the file supplies no bytes. Warm-reset testing uses the
+already-running Flash image and read-only SWD capture.
 
-The Flash load span is 24,856 bytes and intersects four 8 KiB pages.
-The ELF has segment starts that are not 16-byte programming
-boundaries. Any later programming package needs separate review
-against the [board flash procedure](../FIRMWARE.md).
+`arm-none-eabi-objdump` showed vector MSP `0x200bffc0` and Thumb
+entry `0x08000259`. In `Reset`, the first startup loop zeros from
+`__sbss=0x20000000` to `__ebss=0x2000ea7c`. The second loop copies
+from `__sidata=0x080064cc` into the empty interval
+`__sdata=__edata=0x20000000`. The runtime then branches to `main`.
+The empty runtime `.uninit` and heap anchor are at `0x2000ea7c`.
+The linked feature list includes neither whole-RAM zeroing nor stack
+painting. Stack high-water use was not measured.
 
-Host formatting, workspace check, Clippy with denied warnings,
-workspace tests, doctests, strict rustdoc, and the CI
-`thumbv6m-none-eabi` check passed. The standalone benchmark passed
-formatting, the 80-column source check, release Clippy, release link,
-three shared timing tests, and three Python decoder tests. An
-end-to-end decoder check used synthetic SRAM data tied to the actual
-ELF and manifest. It confirmed 203 CSV records, exclusive CSV
-creation, and preservation of a rejected raw capture.
+`FAST_AES_RESULTS` is at `0x2000c00c`, size `0x2a6c` (10,860
+bytes), ending at `0x2000ea78`. It remains in ordinary `.bss`.
+Capture only this span when using this ELF. The linker reserves
+separate space for the journal, .bss buffers, results, and stack.
 
-Board-dependent verification remains open. It includes fast AES
-known-answer execution on revision X, the GCM empty and partial-block
-paths, VDDIO2 readiness and LED timing, board reset evidence, and
-repeatable cycle measurements.
+The Flash load span is 25,804 bytes and intersects four 8 KiB pages.
+Segment starts include addresses that are not valid 16-byte Flash
+programming boundaries. Any later programming package requires
+separate review against the [board flash procedure](../FIRMWARE.md).
+
+The standalone build passed host timing and journal tests, Python
+decoder tests for both ABIs, release Clippy, release link, formatting,
+and the 80-column check. A decoder CLI check tied three synthetic
+ABI v2 captures to the real ELF and manifest, emitted 203 rows
+each, and preserved corrupted raw evidence without emitting a CSV.
+The Rust journal tests simulate committed writes, corrupted fields,
+and reset at each write prefix. Actual reset retention and writes
+interrupted on the MCU remain unverified.
