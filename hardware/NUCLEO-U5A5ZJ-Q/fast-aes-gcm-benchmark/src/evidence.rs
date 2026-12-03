@@ -1,0 +1,64 @@
+//! Bounded little-endian word ABI for post-run SWD capture.
+
+use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+
+pub const HEADER: usize = 73;
+pub const STRIDE: usize = 13;
+pub const COUNT: usize = 203;
+pub const SAMPLES: usize = 9;
+
+static FAST_AES_RESULTS: [AtomicU32; HEADER + STRIDE * COUNT] =
+    [const { AtomicU32::new(0) }; HEADER + STRIDE * COUNT];
+
+pub fn get(index: usize) -> u32 {
+    FAST_AES_RESULTS[index].load(Relaxed)
+}
+
+pub fn set(index: usize, value: u32) {
+    FAST_AES_RESULTS[index].store(value, Relaxed);
+}
+
+pub fn save(start: usize, words: &[u32]) {
+    for (offset, &word) in words.iter().enumerate() {
+        set(start + offset, word);
+    }
+}
+
+pub fn initialize(reset: u32) {
+    save(
+        0,
+        &[
+            u32::from_le_bytes(*b"FAG1"),
+            1,
+            HEADER as u32 * 4,
+            STRIDE as u32 * 4,
+            0,
+            0,
+            0,
+            0,
+            1,
+            0,
+            reset,
+        ],
+    );
+    // Preserve the complete build ID as a string in the linked image.
+    let build = core::hint::black_box(env!("BENCH_BUILD_ID").as_bytes());
+    for (i, chunk) in build.as_chunks::<4>().0.iter().enumerate() {
+        set(57 + i, u32::from_le_bytes(*chunk));
+    }
+}
+
+pub fn complete(status: u32) {
+    set(6, status);
+    cortex_m::asm::dsb();
+    set(4, u32::from_le_bytes(*b"DONE"));
+    cortex_m::asm::dsb();
+}
+
+pub fn record(id: u32, size: usize, aad: usize, dec: bool) -> usize {
+    let index = get(5) as usize;
+    let offset = HEADER + index * STRIDE;
+    save(offset, &[id, size as u32, aad as u32, u32::from(dec)]);
+    set(5, index as u32 + 1);
+    offset + 4
+}
