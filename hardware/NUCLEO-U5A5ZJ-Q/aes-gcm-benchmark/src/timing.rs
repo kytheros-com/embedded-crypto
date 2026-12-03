@@ -7,7 +7,7 @@ pub const LIMIT: u32 = 1 << 24;
 pub enum Rejection {
     SysTick = 1,
     DwtDisabled = 2,
-    DwtReversed = 3,
+    // Diagnostic ABI v3 reserves code 3 for the earlier checked subtraction.
     NoProgress = 4,
     CycleLimit = 5,
 }
@@ -25,11 +25,12 @@ pub fn validate(
     if !dwt_enabled {
         return Err(Rejection::DwtDisabled);
     }
-    match after.checked_sub(before) {
-        None => Err(Rejection::DwtReversed),
-        Some(0) => Err(Rejection::NoProgress),
-        Some(cycles) if cycles >= LIMIT => Err(Rejection::CycleLimit),
-        Some(cycles) => Ok(cycles),
+    // With the SysTick guard clear, a continuous core-clock interval
+    // cannot span a full DWT period.
+    match after.wrapping_sub(before) {
+        0 => Err(Rejection::NoProgress),
+        cycles if cycles >= LIMIT => Err(Rejection::CycleLimit),
+        cycles => Ok(cycles),
     }
 }
 
@@ -49,19 +50,24 @@ mod tests {
     }
 
     #[test]
-    fn classifies_reverse_timestamps_without_accepting_modular_delta() {
+    fn accepts_rollover_and_enforces_the_modular_cycle_limit() {
         let before = u32::MAX - 7;
-        let after = 8_u32;
-        assert_eq!(after.wrapping_sub(before), 16);
+        assert_eq!(validate(before, 8, false, true), Ok(16));
+        assert_eq!(validate(u32::MAX, 0, false, true), Ok(1));
+        assert_eq!(validate(before, LIMIT - 9, false, true), Ok(LIMIT - 1));
         assert_eq!(
-            validate(before, after, false, true),
-            Err(Rejection::DwtReversed)
+            validate(before, LIMIT - 8, false, true),
+            Err(Rejection::CycleLimit),
         );
+        assert_eq!(validate(9, 4, false, true), Err(Rejection::CycleLimit));
     }
 
     #[test]
     fn guard_precedence_matches_the_original() {
-        assert_eq!(validate(9, 4, true, false), Err(Rejection::SysTick));
-        assert_eq!(validate(9, 4, false, false), Err(Rejection::DwtDisabled));
+        assert_eq!(validate(u32::MAX, 0, true, false), Err(Rejection::SysTick));
+        assert_eq!(
+            validate(u32::MAX, 0, false, false),
+            Err(Rejection::DwtDisabled)
+        );
     }
 }

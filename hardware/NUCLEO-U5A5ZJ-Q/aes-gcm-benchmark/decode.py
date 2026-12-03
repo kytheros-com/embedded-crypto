@@ -118,8 +118,10 @@ def describe_failures(trailer, zero_samples):
         if (countflag not in (0, 1) or enabled not in (0, 1)
                 or delta != (after - before) % (1 << 32)):
             raise ValueError("invalid timing diagnostic state")
+        # Earlier ABI v3 firmware rejected reversed timestamps before
+        # applying the cycle limit. Current firmware uses the modular delta.
         expected = (1 if countflag else 2 if not enabled else
-                    3 if after < before else 4 if after == before else
+                    3 if reason == 3 and after < before else 4 if delta == 0 else
                     5 if delta >= LIMIT else 0)
         if reason not in REJECTIONS or reason != expected:
             raise ValueError("timing diagnostic reason disagrees with state")
