@@ -107,22 +107,12 @@ failure cadence approximate. Panic, bus fault, lockup, lost power, or a
 failed GPIO supply can prevent visible signaling or evidence publication.
 
 The image saves the full `RCC_CSR` before writing `RMVF` and records
-`FLASH_OPTR` read-only. RM0456 §§7.9.13, 11.3.2–3 and 11.8.50 document
-SRAM reset policy and sticky flags. The recorded board setting
-`SRAM_RST=1` permits SRAM1 physical retention across NRST and
-SYSRESETREQ with continuous power. A zero setting erases SRAM1 on system
-reset. Neither brownout, loss of power, nor low-power transitions are
-qualified for retention. The runtime clears ordinary .bss at startup.
-
-Execution ID scheme 1, kind 0, delegates run identification to a
-host-assigned capture UUID. The decoder requires that UUID. That label
-identifies an operator-observed reset/capture pair, and the SRAM reset
-flags supply independent reset evidence. It cannot by itself distinguish
-two captures of the same execution. A retained SRAM counter requires an
-audited linker/startup object, integrity and interrupted-update handling,
-and separate reset testing on the board. This image leaves it deferred
-under the repository's safe-Rust constraint. No Flash or backup-domain
-storage is used, and no cross-power-cycle uniqueness is claimed.
+`FLASH_OPTR` read-only. ABI v2 carries the device execution sequence
+from a journal in SRAM1. The journal runs after the startup LED
+sequence and before clock initialization and all measurement windows.
+The [retention report and hardware procedure](retained-counter.md)
+document the reset policy, protocol, and limits. The host capture UUID
+identifies a capture independently of the device-generated sequence.
 
 ## Build and capture ABI
 
@@ -148,23 +138,32 @@ python3 decode.py raw.bin target/benchmark-build.json \
   results.csv --capture-id <operator-recorded-uuid>
 ```
 
-The SRAM ABI uses 32-bit little-endian words. The 73-word header is
-followed by 203 records of 13 words each (10,848 bytes total).
+The SRAM ABI uses 32-bit little-endian words. The ABI v2 header has
+76 words followed by 203 records of 13 words each (10,860 bytes).
+The decoder also accepts ABI v1 with its 73-word header and no device
+sequence. Both formats retain the `FAG1` magic.
 
 | Header words | Fields |
 | --- | --- |
-| 0–4 | ASCII `FAG1`, ABI version 1, header bytes, record bytes, final `DONE` |
-| 5–10 | Allocated record count, status, correctness mask, execution ID scheme and kind, raw reset CSR |
+| 0–4 | ASCII `FAG1`, ABI version 2, header bytes, record bytes, final `DONE` |
+| 5–10 | Allocated record count, status, correctness mask, counter scheme (1) and state, raw reset CSR |
 | 11–12 | DEMCR and DWT_CTRL |
 | 13–18 | Diagnostic stage, two diagnostic values, PRIMASK, FLASH_OPTR, in-progress or failed sample word index |
 | 19–37, 38–56 | Before and after clock snapshots in the software experiment's 19-word order |
 | 57–72 | Build ID as 64 ASCII hex bytes |
+| 73–74 | Execution sequence, low word then high word |
+| 75 | CRC-32/ISO-HDLC of the five little-endian words scheme, state, reset CSR, sequence low, sequence high |
 
 Each record contains operation ID, payload bytes, AAD bytes, decryption
 flag and nine raw cycle samples in execution order. Status 0 is success,
 1 is timer probe failure, 2 is correctness preflight failure, 3 is matrix
 failure, 4 is clock inconsistency, 5 is VDDIO2 not ready, 6 is panic, 7 is
-unexpected TZEN, and 0x101 through 0x10d are the shared clock stages.
+unexpected TZEN, 8 is an invalid or indeterminate counter, and 0x101
+through 0x10d are the shared clock stages.
+Counter states are 1 (new), 2 (continued), 3 (recovered), and 4
+(invalid, with sequence zero). With status 8, diagnostic word 13
+identifies conflict (1), exhaustion (2), an unqualified reset with
+valid slots (3), unsupported options (4), or missing reset flags (5).
 Peripheral stages 1 through 4 include `AES_SR` and `AES_ISR`; bit 7 marks
 a timeout. Diagnostic stages 0x100–0x105 identify failed known-answer
 assertions. Stage 0x200 identifies a rejected timing sample and its

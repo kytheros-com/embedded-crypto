@@ -7,6 +7,7 @@ mod accelerator;
 mod empty;
 mod evidence;
 mod leds;
+mod retained;
 mod workload;
 
 #[path = "../../aes-gcm-benchmark/src/clock.rs"]
@@ -35,6 +36,14 @@ fn main() -> ! {
     if !leds_ready || options.tzen().bit() {
         evidence::complete(if leds_ready { 7 } else { 5 });
         leds::terminal_systick(&mut core.SYST, 4_000_000);
+    }
+    match retained::advance(reset, options.bits()) {
+        Ok(update) => evidence::execution(update.sequence, update.state as u32),
+        Err(error) => {
+            evidence::set(13, error as u32);
+            evidence::complete(8);
+            leds::terminal_systick(&mut core.SYST, 4_000_000);
+        }
     }
     let result = run(&p, core);
     let status = result.err().unwrap_or(0);

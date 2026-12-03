@@ -24,7 +24,7 @@ def main():
         ROOT / "Cargo.toml", ROOT / "rust-toolchain.toml",
         HERE.parent / ".cargo/config.toml",
         *(HERE / p for p in ("Cargo.toml", "Cargo.lock", "memory.x",
-                             "build.rs", "build.py")),
+                             "build.rs", "build.py", "retained.x")),
         aes / "Cargo.toml", *aes.joinpath("src").rglob("*.rs"),
         *HERE.joinpath("src").rglob("*.rs"),
         *(HERE.parent / "aes-gcm-benchmark/src" / name for name in

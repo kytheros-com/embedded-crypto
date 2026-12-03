@@ -2,7 +2,7 @@
 
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
-pub const HEADER: usize = 73;
+pub const HEADER: usize = 76;
 pub const STRIDE: usize = 13;
 pub const COUNT: usize = 203;
 pub const SAMPLES: usize = 9;
@@ -25,19 +25,21 @@ pub fn save(start: usize, words: &[u32]) {
 }
 
 pub fn initialize(reset: u32) {
+    set(4, 0);
+    cortex_m::asm::dsb();
     save(
         0,
         &[
             u32::from_le_bytes(*b"FAG1"),
-            1,
+            2,
             HEADER as u32 * 4,
             STRIDE as u32 * 4,
             0,
             0,
             0,
             0,
-            1,
-            0,
+            stm32u5_fast_aes_gcm_benchmark::journal::SCHEME,
+            4,
             reset,
         ],
     );
@@ -46,6 +48,19 @@ pub fn initialize(reset: u32) {
     for (i, chunk) in build.as_chunks::<4>().0.iter().enumerate() {
         set(57 + i, u32::from_le_bytes(*chunk));
     }
+}
+
+pub fn execution(sequence: u64, state: u32) {
+    save(73, &[sequence as u32, (sequence >> 32) as u32]);
+    set(9, state);
+    set(
+        75,
+        stm32u5_fast_aes_gcm_benchmark::journal::evidence_checksum(
+            get(10),
+            state,
+            sequence,
+        ),
+    );
 }
 
 pub fn complete(status: u32) {

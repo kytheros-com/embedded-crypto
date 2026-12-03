@@ -4,3 +4,5 @@
 
 #[path = "../../aes-gcm-benchmark/src/timing.rs"]
 pub mod timing;
+
+pub mod journal;
