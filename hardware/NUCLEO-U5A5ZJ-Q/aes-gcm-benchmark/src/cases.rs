@@ -71,38 +71,40 @@ fn primitives(results: &mut Results, timer: &mut Timer) {
         aes.encrypt_block(&mut expected_pair.1);
     }
     for _ in 0..SAMPLES {
-        records[0].add(timer.measure(&mut || {}));
+        results.measure(&mut records[0], timer, &mut || {});
         let mut expanded = None;
-        records[1].add(timer.measure(&mut || {
+        results.measure(&mut records[1], timer, &mut || {
             expanded = Some(Aes256::new(key));
-        }));
+        });
         let mut block = AES_PT;
         expanded.unwrap().encrypt_block(&mut block);
         correct[1] &= block == AES_CT;
 
         let mut block = AES_PT;
-        records[2].add(timer.measure(&mut || aes.encrypt_block(&mut block)));
+        results.measure(&mut records[2], timer, &mut || {
+            aes.encrypt_block(&mut block)
+        });
         correct[2] &= block == AES_CT;
 
         let mut pair = (AES_PT, AES_PT2);
-        records[3].add(timer.measure(&mut || {
+        results.measure(&mut records[3], timer, &mut || {
             aes.encrypt_blocks(&mut pair.0, &mut pair.1);
-        }));
+        });
         correct[3] &= pair == (AES_CT, AES_CT2);
 
         let mut pair = (AES_PT, AES_PT2);
-        records[4].add(timer.measure(&mut || {
+        results.measure(&mut records[4], timer, &mut || {
             for _ in 0..PAIRS {
                 aes.encrypt_blocks(&mut pair.0, &mut pair.1);
             }
-        }));
+        });
         correct[4] &= pair == expected_pair;
 
         let mut product = [0; 16];
         let input = core::hint::black_box(&AES_PT);
-        records[5].add(timer.measure(&mut || {
+        results.measure(&mut records[5], timer, &mut || {
             product = multiply(input, &AES_CT);
-        }));
+        });
         correct[5] &= product == PRODUCT;
     }
     for (record, correct) in records.into_iter().zip(correct) {
@@ -121,16 +123,16 @@ fn hash(results: &mut Results, timer: &mut Timer, message: &[u8]) {
         let mut correct = true;
         for _ in 0..SAMPLES {
             let mut hash = Ghash::new(&AES_CT);
-            update.add(timer.measure(&mut || {
+            results.measure(&mut update, timer, &mut || {
                 for chunk in chunks(message, update_in_bytes) {
                     hash.update(chunk);
                 }
-            }));
+            });
             let mut hash = Some(hash);
             let mut digest = [0; 16];
-            finalization.add(timer.measure(&mut || {
+            results.measure(&mut finalization, timer, &mut || {
                 digest = hash.take().unwrap().finalize();
-            }));
+            });
             correct &= digest == expected;
         }
         results.push(update, correct);
@@ -166,33 +168,35 @@ fn gcm(
     for _ in 0..SAMPLES {
         fill(message);
         let mut enc = None;
-        records[0].add(timer.measure(&mut || {
+        results.measure(&mut records[0], timer, &mut || {
             enc = Some(Encryptor::new(&aes, iv));
-        }));
+        });
         let mut enc = enc.unwrap();
-        records[1].add(timer.measure(&mut || add_aad(&mut enc, aad)));
-        records[2].add(timer.measure(&mut || {
+        results.measure(&mut records[1], timer, &mut || add_aad(&mut enc, aad));
+        results.measure(&mut records[2], timer, &mut || {
             encrypt(&mut enc, message, update_in_bytes);
-        }));
+        });
         let mut tag = [0; 16];
-        records[4].add(timer.measure(&mut || tag = enc.finalize().unwrap()));
+        results.measure(&mut records[4], timer, &mut || {
+            tag = enc.finalize().unwrap()
+        });
         correct &= message == ciphertext && tag == expected;
 
         let mut dec = Decryptor::new(&aes, iv);
         dec_aad(&mut dec, aad);
-        records[3].add(timer.measure(&mut || {
+        results.measure(&mut records[3], timer, &mut || {
             decrypt(&mut dec, ciphertext, quarantine, update_in_bytes);
-        }));
+        });
         let mut accepted = false;
-        records[5].add(timer.measure(&mut || {
+        results.measure(&mut records[5], timer, &mut || {
             accepted = dec.finalize(&expected).is_ok();
-        }));
+        });
         correct &= accepted && matches_message(quarantine);
 
         for with_expansion in [false, true] {
             let index = if with_expansion { 8 } else { 6 };
             fill(message);
-            records[index].add(timer.measure(&mut || {
+            results.measure(&mut records[index], timer, &mut || {
                 let expanded;
                 let aes = if with_expansion {
                     expanded = Aes256::new(key);
@@ -204,9 +208,9 @@ fn gcm(
                 add_aad(&mut enc, aad);
                 encrypt(&mut enc, message, update_in_bytes);
                 tag = enc.finalize().unwrap();
-            }));
+            });
             correct &= message == ciphertext && tag == expected;
-            records[index + 1].add(timer.measure(&mut || {
+            results.measure(&mut records[index + 1], timer, &mut || {
                 let expanded;
                 let aes = if with_expansion {
                     expanded = Aes256::new(key);
@@ -218,7 +222,7 @@ fn gcm(
                 dec_aad(&mut dec, aad);
                 decrypt(&mut dec, ciphertext, quarantine, update_in_bytes);
                 accepted = dec.finalize(&expected).is_ok();
-            }));
+            });
             correct &= accepted && matches_message(quarantine);
         }
     }

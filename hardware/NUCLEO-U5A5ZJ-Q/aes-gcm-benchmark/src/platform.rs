@@ -1,10 +1,32 @@
 //! Read-only clock snapshot and bounded DWT timing windows.
 
+use crate::timing::{LIMIT, Rejection, validate};
 use cortex_m::{
     asm,
     peripheral::{DWT, SYST, syst::SystClkSource},
 };
-pub const LIMIT: u32 = 1 << 24;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct TimingFailure {
+    reason: u32,
+    before: u32,
+    after: u32,
+    modular_delta: u32,
+    countflag: u32,
+    dwt_enabled: u32,
+}
+
+impl TimingFailure {
+    pub const EMPTY: Self = Self {
+        reason: 0,
+        before: 0,
+        after: 0,
+        modular_delta: 0,
+        countflag: 0,
+        dwt_enabled: 0,
+    };
+}
 
 pub fn cpuid() -> u32 {
     // SAFETY: CPUID is an aligned, read-only Cortex-M33 PPB register.
@@ -23,6 +45,7 @@ pub fn counter_config() -> [u32; 2] {
 
 pub struct Timer {
     syst: SYST,
+    pub last_failure: TimingFailure,
 }
 
 impl Timer {
@@ -54,7 +77,10 @@ impl Timer {
         (DWT::cycle_counter_enabled()
             && after > before
             && syst_after != syst_before)
-            .then_some(Self { syst: core.SYST })
+            .then_some(Self {
+                syst: core.SYST,
+                last_failure: TimingFailure::EMPTY,
+            })
     }
 
     #[inline(never)]
@@ -65,13 +91,42 @@ impl Timer {
         // contain the same indirect dispatch and return sequence.
         core::hint::black_box(operation)();
         let after = stamp();
-        if self.syst.has_wrapped() || !DWT::cycle_counter_enabled() {
-            return 0;
+        // This is the only CSR read after the interval. It clears COUNTFLAG.
+        let countflag = self.syst.has_wrapped();
+        let dwt_enabled = DWT::cycle_counter_enabled();
+        match validate(before, after, countflag, dwt_enabled) {
+            Ok(cycles) => cycles,
+            Err(reason) => {
+                self.remember_failure(
+                    reason,
+                    before,
+                    after,
+                    countflag,
+                    dwt_enabled,
+                );
+                0
+            }
         }
-        after
-            .checked_sub(before)
-            .filter(|cycles| (1..LIMIT).contains(cycles))
-            .unwrap_or_default()
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn remember_failure(
+        &mut self,
+        reason: Rejection,
+        before: u32,
+        after: u32,
+        countflag: bool,
+        dwt_enabled: bool,
+    ) {
+        self.last_failure = TimingFailure {
+            reason: reason as u32,
+            before,
+            after,
+            modular_delta: after.wrapping_sub(before),
+            countflag: u32::from(countflag),
+            dwt_enabled: u32::from(dwt_enabled),
+        };
     }
 }
 

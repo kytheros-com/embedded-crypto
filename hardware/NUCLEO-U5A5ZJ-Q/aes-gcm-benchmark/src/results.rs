@@ -2,6 +2,8 @@
 
 use core::{mem::size_of, ptr};
 
+use crate::platform::{Timer, TimingFailure};
+
 pub const SAMPLES: usize = 9;
 pub const RECORDS: usize = 446;
 pub const MAGIC: u32 = u32::from_le_bytes(*b"GCB1");
@@ -62,7 +64,7 @@ impl Record {
         }
     }
 
-    pub fn add(&mut self, cycles: u32) {
+    fn add(&mut self, cycles: u32) {
         self.raw[self.sample_count as usize] = cycles;
         self.sample_count += 1;
     }
@@ -75,6 +77,30 @@ impl Record {
         self.max = sorted[SAMPLES - 1];
         self.flags = u32::from(!correct) | (u32::from(self.min == 0) << 1);
     }
+}
+
+const DIAGNOSTIC_CAPACITY: usize = 16;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Diagnostic {
+    case_index: u32,
+    sample_index: u32,
+    failure: TimingFailure,
+}
+
+impl Diagnostic {
+    const EMPTY: Self = Self {
+        case_index: 0,
+        sample_index: 0,
+        failure: TimingFailure::EMPTY,
+    };
+}
+
+#[repr(C)]
+struct Diagnostics {
+    total: u32,
+    entries: [Diagnostic; DIAGNOSTIC_CAPACITY],
 }
 
 #[repr(C)]
@@ -96,12 +122,17 @@ pub struct Results {
     build: [u8; 64],
     pub clock_after: [u32; crate::clock::WORDS],
     records: [Record; RECORDS],
+    diagnostics: Diagnostics,
 }
 
 const HEADER_IN_BYTES: usize = 344;
 const _: () =
     assert!(core::mem::offset_of!(Results, records) == HEADER_IN_BYTES);
 const _: () = assert!(size_of::<Record>() == 76);
+const _: () = assert!(size_of::<Diagnostic>() == 32);
+const _: () = assert!(size_of::<Diagnostics>() == 516);
+const _: () = assert!(size_of::<Results>() == 34_756);
+const _: () = assert!(core::mem::offset_of!(Results, diagnostics) == 34_240);
 
 #[used]
 // SAFETY: Unique externally visible symbol, in zero-initialized SRAM.
@@ -124,6 +155,10 @@ static mut BENCH_RESULTS: Results = Results {
     build: [0; 64],
     clock_after: [0; crate::clock::WORDS],
     records: [Record::EMPTY; RECORDS],
+    diagnostics: Diagnostics {
+        total: 0,
+        entries: [Diagnostic::EMPTY; DIAGNOSTIC_CAPACITY],
+    },
 };
 
 pub fn run(benchmark: impl FnOnce(&mut Results)) -> ! {
@@ -133,7 +168,7 @@ pub fn run(benchmark: impl FnOnce(&mut Results)) -> ! {
     unsafe {
         let results = &mut *pointer;
         results.magic = MAGIC;
-        results.version = 2;
+        results.version = 3;
         results.header_in_bytes = HEADER_IN_BYTES as u32;
         results.record_in_bytes = size_of::<Record>() as u32;
         results.source = *SOURCE;
@@ -151,6 +186,42 @@ pub fn run(benchmark: impl FnOnce(&mut Results)) -> ! {
 }
 
 impl Results {
+    pub fn measure(
+        &mut self,
+        record: &mut Record,
+        timer: &mut Timer,
+        operation: &mut dyn FnMut(),
+    ) {
+        let cycles = timer.measure(operation);
+        if cycles == 0 {
+            self.record_failure(record, timer.last_failure);
+        }
+        record.add(cycles);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn record_failure(&mut self, record: &Record, failure: TimingFailure) {
+        // Each group publishes its records in category order after sampling.
+        let offset = match record.category {
+            0..=5 => record.category,
+            6..=7 => record.category - 6,
+            _ => record.category - 8,
+        };
+        if let Some(entry) = self
+            .diagnostics
+            .entries
+            .get_mut(self.diagnostics.total as usize)
+        {
+            *entry = Diagnostic {
+                case_index: self.count + offset,
+                sample_index: record.sample_count,
+                failure,
+            };
+        }
+        self.diagnostics.total += 1;
+    }
+
     pub fn push(&mut self, mut record: Record, correct: bool) {
         record.finish(correct);
         if record.category == 0 {

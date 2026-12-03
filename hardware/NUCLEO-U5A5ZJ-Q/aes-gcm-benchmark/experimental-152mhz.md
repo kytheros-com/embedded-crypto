@@ -102,7 +102,7 @@ with identical workloads and timing boundaries.
 
 ## SRAM evidence and failures
 
-ABI v2 keeps GCB1 magic and the 76-byte record format. Its 344-byte
+The original ABI v2 keeps GCB1 magic and the 76-byte record format. Its 344-byte
 header uses unsigned little-endian words. The original 14 clock words
 are followed by PWR_CR3, PWR_SVMSR, RAMCFG_M1CR, ICACHE_CR and
 RCC_PLL1FRACR. PRIMASK, overhead, DEMCR, DWT_CTRL and the three IDs
@@ -133,13 +133,85 @@ with zero records and no crypto preflight. A fault before publication
 can leave an incomplete capture. The decoder verifies build provenance
 before reporting a clock failure and rejects CSV output for failed runs.
 Status bits 1, 2, 4 and 8 retain their baseline meanings. Version 1
-captures remain decodable. The v2 byte layout and capture size are
-unchanged. Decode superseded nominal 156 or 160 MHz v2 builds with their own
+captures remain decodable. ABI v3 preserves the v2 prefix and appends the diagnostic trailer. Decode superseded nominal 156 or 160 MHz v2 builds with their own
 matching decoder revision. The 446 cases and nine samples per case are
 preserved. The guard and decoder reject any of the 4,014 samples outside
 1 through 2²⁴−1 cycles. Target measurements are needed to confirm that
 all windows pass. Compare raw medians by case first, then separately
 compare inferred elapsed time with --use-nominal-hz.
+
+## Diagnostic run for the rejected sample
+
+The original ABI v2 capture had status 0x04 and checks 0xff.
+Record 443 (gcm_decrypt_expanded, 16,384 payload bytes, 20 AAD bytes,
+7-byte updates) contained one zero at zero-based sample index 7.
+The other eight samples were 15,900,372 cycles each. The gap to
+2²⁴ cycles was 876,844 cycles, about 5.5% of that valid count.
+This was timing headroom, and the valid counts showed no variation.
+Retain the original capture separately with SHA-256
+efe79b02cfb47bf42491bffb31b4f9507eb13fa1db0c292263a6515995931287.
+It contains no per-sample diagnostic timestamps.
+
+### What a zero means
+
+The timer clears the SysTick current register and COUNTFLAG before
+the opening timestamp. SysTick runs from the core clock, with reload
+2²⁴−1 and its interrupt disabled. Each timestamp uses DSB and ISB
+before the volatile DWT load. The assembly's compiler memory clobber
+keeps memory operations ordered around the timed callback. PRIMASK
+masks configurable interrupts. NMI, faults and debugger interference
+remain possible. See PM0264 Rev. 8 §§4.4.1–4.4.3 and the DWT
+references in the [benchmark README](README.md).
+
+After the closing timestamp, the firmware reads SysTick CSR once
+through has_wrapped, consuming COUNTFLAG. It also observes
+DWT_CTRL.CYCCNTENA. The prior source short-circuited that second
+read on timeout. The diagnostic source reads both in all cases.
+It records failure data only on rejection. COUNTFLAG covers the
+guard interval from the SysTick clear until the CSR read, which
+brackets the narrower DWT measurement interval.
+
+| Code | Rejection in precedence order |
+| --- | --- |
+| 1 | SysTick COUNTFLAG was set at the post-window read |
+| 2 | DWT CYCCNTENA was clear at the post-window read |
+| 3 | Closing DWT count was lower than opening count, so checked_sub failed |
+| 4 | DWT timestamps were equal, giving zero progress |
+| 5 | Non-reversed DWT delta was at least 2²⁴ cycles |
+
+Valid samples retain the original checked subtraction and the
+1 through 2²⁴−1 limit. A rejected sample remains zero and sets the
+same flags. Code 3 with COUNTFLAG=0, CYCCNTENA=1 and a nonzero
+modular delta near 15,900,372 would support rollover in the
+reported case. The two endpoint reads cannot independently rule
+out external counter writes or transient counter disablement.
+
+### ABI v3
+
+The original 344-byte header and 446 × 76-byte records retain their
+offsets. The header version word is 3. A 516-byte trailer starts at
+capture offset 34,240 (0x85c0). It has a total zero-sample count
+followed by 16 entries of eight unsigned little-endian 32-bit words.
+Each entry contains zero-based case and sample indices, reason code,
+opening DWT count, closing DWT count, unsigned modular difference,
+COUNTFLAG and CYCCNTENA. The first 16 failures are retained in
+occurrence order, with later failures counted and unused slots zero.
+The trailer is published with the existing DONE barrier.
+
+The decoder validates provenance, 152 MHz clock snapshots, correctness,
+matrix, statistics, flags and the correspondence between diagnostics and
+raw zeros. Status 0x04 still fails decoding. The diagnostic message on
+stderr contains the timer values and any omitted count. No CSV is
+created for a failed capture. V1 and the 152 MHz v2 format still decode.
+
+If the new capture identifies rollover, review a separate change to
+use wrapping_sub after the existing guard checks, retaining the
+nonzero and <2²⁴ filters. With uninterrupted core-clock SysTick,
+a clear COUNTFLAG bounds the bracketed window below 2²⁴ core cycles,
+well below one 2³²-cycle DWT period. That rules out multiple wraps
+within the interval and makes the modular difference unambiguous
+even if the counter crosses zero. This reasoning assumes continuous
+DWT enablement and no debugger or other writes to the counters.
 
 ## Host build and independent ELF inspection
 
@@ -150,24 +222,33 @@ link map and target/benchmark-build.json together.
 
 | Reviewed Linux release | Value |
 | --- | --- |
-| Build ID | ca239bc1c14daabc9582c88b9cb05d761c874b9a455df2bbf3d4f008d88cc9b6 |
-| ELF SHA-256 | 0a938fb23d7a759b952889b3f879b18ff17cccc1681ec25b008ee0345d1470ae |
-| Flash load starts | 0x08000000, 0x08000258, 0x08009868 |
+| Build ID | ff6b4d76c5d4f76145ec9307bf84341cba4726d64ecb3469055d8baf9df02aea |
+| ELF SHA-256 | 2f765beafb6962634469bf57741cf75ba930cc06c770d04bc0a4dfee25196b20 |
+| Flash load starts | 0x08000000, 0x08000258, 0x0800847c |
 | Entry and initial MSP | 0x08000259, 0x200c0000 |
-| Flash image | 39,756 bytes through 0x08009b4b |
-| Padded image | 39,760 bytes through 0x08009b4f. Bank 1 pages 0–4, each 8 KiB |
-| Padded image SHA-256 | bd8b9afe397d0952576a2012548c30ff629c2f55a5ca20a04d969e23c46aabe4 |
-| BENCH_RESULTS | 0x20000000, 34,240 bytes (0x85c0) |
-| Zeroed SRAM span | 0x20000000 up to 0x200145cc, exclusive |
+| Flash image | 34,656 bytes through 0x0800875f |
+| Padded image | 34,656 bytes through 0x0800875f. Bank 1 pages 0–4, each 8 KiB |
+| Padded image SHA-256 | 07c32a86d2f323c607f1be2a66a6a141179e551c165b583d0b5450ed9dad0307 |
+| BENCH_RESULTS | 0x20000000, 34,756 bytes (0x87c4) |
+| Zeroed SRAM span | 0x20000000 up to 0x200147d0, exclusive |
 
 GNU readelf, nm and objdump independently checked load segments,
 entry, SRAM symbols and the linked divider/switch/dwell sequence.
 Both dwells lower to 1,025-iteration decrement/branch loops. The
 image has no file-backed SRAM data. GNU ARM objcopy and Python
-produced and checked the contiguous/padded image. The eight decoder
-and static tests cover version compatibility, provenance, inconsistent
-clock evidence, stage reporting and setup ordering. Rust checks
-include format, 80-column scanning, embedded Clippy and release build.
+produced and checked the contiguous image, which was already 16-byte
+aligned. Objdump shows the same timing-window instruction sequence
+(callback dispatch and closing barriers) as the previous ELF, with
+register allocation differences. Diagnostic reads and stores follow
+the closing DWT load. Code layout and untimed work can shift the
+point in the run where CYCCNT crosses zero.
+
+The twelve Python tests and three pure Rust tests cover the ABI,
+strict decoder checks, rejection paths, guard precedence and bounded
+logging. Formatting, 80-column scanning, embedded release Clippy and
+release build passed. To rerun the host window tests, build
+`rustc --test src/timing.rs -o /tmp/stm32-timing-tests` and execute
+`/tmp/stm32-timing-tests`.
 These host checks establish the compiled layout and control flow.
 Silicon clocks, Flash timing, and all 4,014 real sample limits remain
 to be verified. A Mac rebuild can have a different ELF digest.
@@ -194,7 +275,7 @@ wc -c aes-gcm-152.bin
 shasum -a 256 aes-gcm-152.bin
 ```
 
-## Human-only programming and two-run procedure
+## Human-only programming and diagnostic capture
 
 Follow the [board programming and recovery procedure](../FIRMWARE.md).
 Review the calculated margins and residual transient uncertainty,
@@ -220,16 +301,19 @@ STM32_Programmer_CLI -c port=SWD mode=UR \
 
 ```sh
 STM32_Programmer_CLI -c port=SWD mode=HOTPLUG \
-  --upload 0x20000000 34240 results.bin
-shasum -a 256 results.bin
+  --upload 0x20000000 34756 results-v3.bin
+shasum -a 256 results-v3.bin
 python3 /path/to/aes-gcm-benchmark/decode.py \
-  results.bin benchmark-build.json results.csv --use-nominal-hz
+  results-v3.bin benchmark-build.json results.csv --use-nominal-hz \
+  2> timing-diagnostics.txt
 ```
 
-3. Repeat from a separate hardware reset. Retain each raw capture,
-   CSV and build metadata. Review DONE, status, checks, clock snapshots,
+3. Retain the raw capture, its digest, matching build metadata and
+   timing-diagnostics.txt even if the decoder exits with status 2.
+   Preserve any successful CSV separately. Repeat from a separate
+   hardware reset if needed to reproduce a rejection. Review DONE, status, checks, clock snapshots,
    all 446 records and raw sample limits before comparing cycles and
-   inferred elapsed time. The two target runs are pending.
+   inferred elapsed time. The diagnostic target run is pending.
 4. Use Connect Under Reset with NRST connected if Hot Plug fails or
    boot stalls. Hardware reset restores the reset clock; if the same
    image boots again it will attempt the transition again. Restore the

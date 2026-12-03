@@ -46,6 +46,24 @@ def fixture_152(status=0):
     return bytearray(HEADER_V2.pack(*fields) + baseline[HEADER.size:])
 
 
+def diagnostic_fixture(reason, before, after, countflag, enabled):
+    from decode import DIAGNOSTIC, TRAILER_IN_BYTES
+
+    data = fixture_152() + bytes(TRAILER_IN_BYTES)
+    struct.pack_into("<I", data, 4, 3)
+    struct.pack_into("<I", data, 24, 4)
+    offset = HEADER_V2.size + 443 * RECORD.size
+    raw = [15_900_372] * 9
+    raw[7] = 0
+    RECORD.pack_into(data, offset, *CASES[443], 9, 0, 15_900_372,
+                     15_900_372, 2, *raw)
+    trailer = len(data) - TRAILER_IN_BYTES
+    struct.pack_into("<I", data, trailer, 1)
+    DIAGNOSTIC.pack_into(data, trailer + 4, 443, 7, reason, before, after,
+                         (after - before) % (1 << 32), countflag, enabled)
+    return data
+
+
 class DecoderTests(unittest.TestCase):
     def test_matrix_and_raw_samples(self):
         data = fixture()
@@ -152,6 +170,71 @@ class DecoderTests(unittest.TestCase):
         self.assertLess(ready_high, 160_000_000)
         self.assertEqual(ready_high / 2, 78_731_250)
         self.assertLess(ready_high / 2, 80_000_000)
+
+    def test_v3_clean_capture_matches_v2_rows(self):
+        from decode import TRAILER_IN_BYTES
+
+        old = fixture_152()
+        data = old + bytes(TRAILER_IN_BYTES)
+        struct.pack_into("<I", data, 4, 3)
+        rows = decode(data, BUILD)
+        self.assertEqual(len(rows), 446)
+        for row, original in zip(rows, decode(old, BUILD)):
+            del row["capture_sha256"], row["results_version"]
+            del original["capture_sha256"], original["results_version"]
+            self.assertEqual(row, original)
+
+    def test_v3_shows_every_rejection_without_exporting_rows(self):
+        states = (
+            (1, 0xfffffff0, 10, 1, 0, "SysTick timeout"),
+            (2, 0xfffffff0, 10, 0, 0, "DWT counter disabled"),
+            (3, 0xfffffff0, 10, 0, 1, "consistent with rollover"),
+            (4, 10, 10, 0, 1, "made no progress"),
+            (5, 1, 1 + (1 << 24), 0, 1, "reached the cycle limit"),
+        )
+        for reason, before, after, flag, enabled, label in states:
+            with self.subTest(reason=reason):
+                data = diagnostic_fixture(reason, before, after, flag, enabled)
+                with self.assertRaisesRegex(
+                    ValueError,
+                    rf"record 443 .*sample 7: .*{label}.*COUNTFLAG={flag}",
+                ):
+                    decode(data, BUILD)
+
+    def test_v3_bounded_trailer_counts_omitted_failures(self):
+        from decode import DIAGNOSTIC
+
+        data = diagnostic_fixture(3, 0xfffffff0, 10, 0, 1)
+        trailer = len(fixture_152())
+        struct.pack_into("<I", data, trailer, 18)
+        for case in (442, 443):
+            RECORD.pack_into(data, HEADER_V2.size + case * RECORD.size,
+                             *CASES[case], 9, 0, 0, 0, 2, *([0] * 9))
+        for slot in range(16):
+            case, sample = 442 + slot // 9, slot % 9
+            DIAGNOSTIC.pack_into(data, trailer + 4 + slot * DIAGNOSTIC.size,
+                                 case, sample, 4, 1, 1, 0, 0, 1)
+        with self.assertRaisesRegex(ValueError, "2 further zero samples"):
+            decode(data, BUILD)
+
+    def test_v3_rejects_inconsistent_diagnostics(self):
+        trailer = len(fixture_152())
+        data = diagnostic_fixture(3, 0xfffffff0, 10, 0, 1)
+        with self.assertRaisesRegex(ValueError, "provenance"):
+            decode(data, "b" * 64)
+        for offset, reason in (
+            (trailer, "diagnostic count"),
+            (trailer + 4, "diagnostic index"),
+            (trailer + 12, "diagnostic reason"),
+            (trailer + 24, "diagnostic state"),
+            (trailer + 36, "unused timing diagnostic slot"),
+            (HEADER_V2.size - 19 * 4, "clock evidence"),
+        ):
+            with self.subTest(offset=offset):
+                altered = data.copy()
+                altered[offset] ^= 1
+                with self.assertRaisesRegex(ValueError, reason):
+                    decode(altered, BUILD)
 
     def test_independent_ghash_product(self):
         # SP 800-38D Algorithm 1, using a big-endian 128-bit register.

@@ -12,6 +12,16 @@ import struct
 HEADER = struct.Struct("<26I40s40s64s")
 HEADER_V2 = struct.Struct("<31I40s40s64s19I")
 RECORD = struct.Struct("<19I")
+DIAGNOSTIC = struct.Struct("<8I")
+DIAGNOSTIC_CAPACITY = 16
+TRAILER_IN_BYTES = 4 + DIAGNOSTIC_CAPACITY * DIAGNOSTIC.size
+REJECTIONS = {
+    1: "SysTick timeout",
+    2: "DWT counter disabled",
+    3: "DWT timestamps reversed (consistent with rollover)",
+    4: "DWT counter made no progress",
+    5: "DWT delta reached the cycle limit",
+}
 MAGIC = int.from_bytes(b"GCB1", "little")
 DONE = int.from_bytes(b"DONE", "little")
 LIMIT = 1 << 24
@@ -89,22 +99,60 @@ def inferred_152(clock):
     return 16_000_000 * n // (m * r)
 
 
+def describe_failures(trailer, zero_samples):
+    total, = struct.unpack_from("<I", trailer)
+    if total != len(zero_samples):
+        raise ValueError("timing diagnostic count disagrees with raw samples")
+    reported = set()
+    messages = []
+    entries = struct.iter_unpack(DIAGNOSTIC.format, trailer[4:])
+    for index, entry in enumerate(entries):
+        if index >= min(total, DIAGNOSTIC_CAPACITY):
+            if any(entry):
+                raise ValueError("unused timing diagnostic slot is nonzero")
+            continue
+        case, sample, reason, before, after, delta, countflag, enabled = entry
+        key = (case, sample)
+        if key not in zero_samples or key in reported:
+            raise ValueError("timing diagnostic index does not name a new zero")
+        if (countflag not in (0, 1) or enabled not in (0, 1)
+                or delta != (after - before) % (1 << 32)):
+            raise ValueError("invalid timing diagnostic state")
+        expected = (1 if countflag else 2 if not enabled else
+                    3 if after < before else 4 if after == before else
+                    5 if delta >= LIMIT else 0)
+        if reason not in REJECTIONS or reason != expected:
+            raise ValueError("timing diagnostic reason disagrees with state")
+        reported.add(key)
+        category = NAMES[CASES[case][0]]
+        messages.append(
+            f"record {case} ({category}) sample {sample}: {REJECTIONS[reason]}; "
+            f"before={before:#010x} after={after:#010x} "
+            f"modular_delta={delta} COUNTFLAG={countflag} CYCCNTENA={enabled}"
+        )
+    if total > DIAGNOSTIC_CAPACITY:
+        messages.append(f"{total - DIAGNOSTIC_CAPACITY} further zero samples "
+                        "have no diagnostic slot")
+    return messages
+
+
 def decode(data, build_id, use_nominal=False):
     if len(data) < 16:
         raise ValueError("capture has too few bytes")
     magic, version, header_size, record_size = struct.unpack_from("<4I", data)
-    layout = {1: HEADER, 2: HEADER_V2}.get(version)
+    layout = {1: HEADER, 2: HEADER_V2, 3: HEADER_V2}.get(version)
     if (magic != MAGIC or layout is None or header_size != layout.size
             or record_size != RECORD.size):
         raise ValueError("unexpected magic, version or dimensions")
-    expected_size = layout.size + RECORD.size * len(CASES)
+    records_end = layout.size + RECORD.size * len(CASES)
+    expected_size = records_end + (TRAILER_IN_BYTES if version == 3 else 0)
     if len(data) != expected_size:
         raise ValueError(f"expected {expected_size} bytes, got {len(data)}")
     header = layout.unpack_from(data)
     _, _, _, _, complete, count, status, checks = header[:8]
     if complete != DONE:
         raise ValueError("benchmark is incomplete")
-    names = CLOCK_NAMES + (EXTRA_CLOCK_NAMES if version == 2 else ())
+    names = CLOCK_NAMES + (EXTRA_CLOCK_NAMES if version >= 2 else ())
     end = 8 + len(names)
     clock = dict(zip(names + RUN_NAMES, header[8:end + 4]))
     source, board, build = (s.decode("ascii") for s in header[end + 4:end + 7])
@@ -112,15 +160,16 @@ def decode(data, build_id, use_nominal=False):
         raise ValueError("capture and build provenance differ")
     if not re.fullmatch(r"[0-9a-f]{64}", build):
         raise ValueError("malformed build identifier")
-    if version == 2 and status in CLOCK_FAILURES:
+    if version >= 2 and status in CLOCK_FAILURES:
         evidence = " ".join(f"{name}={clock[name]:#010x}" for name in names)
         raise ValueError(f"clock initialization failed ({status:#x}, "
                          f"{CLOCK_FAILURES[status]}): {evidence}")
-    if status or checks != 0xff or count != len(CASES):
+    record_failure = version == 3 and status == 4
+    if (status and not record_failure) or checks != 0xff or count != len(CASES):
         raise ValueError(f"invalid run: status={status:#x} checks={checks:#x} "
                          f"count={count}")
     after = {}
-    if version == 2:
+    if version >= 2:
         after = dict(zip(names, header[end + 7:]))
         if (inferred_152(clock) != 152_000_000
                 or inferred_152(after) != 152_000_000
@@ -152,16 +201,27 @@ def decode(data, build_id, use_nominal=False):
 
     digest = hashlib.sha256(data).hexdigest()
     rows = []
+    zero_samples = set()
+    incorrect_records = []
     for i, (case, words) in enumerate(zip(
-        CASES, struct.iter_unpack(RECORD.format, data[layout.size:])
+        CASES, struct.iter_unpack(RECORD.format, data[layout.size:records_end])
     )):
         category, n, aad, update, iterations, samples, lo, mid, hi, flags = (
             words[:10]
         )
         raw = words[10:]
         ranked = sorted(raw)
-        if (words[:5] != case or samples != 9 or flags or not 0 < lo <= hi < LIMIT
+        if (words[:5] != case or samples != 9 or hi >= LIMIT
                 or (lo, mid, hi) != (ranked[0], ranked[4], ranked[-1])):
+            raise ValueError(f"invalid measurement record {i}")
+        if record_failure:
+            if flags & ~3 or bool(flags & 2) != (lo == 0):
+                raise ValueError(f"inconsistent flags in measurement record {i}")
+            if flags & 1:
+                incorrect_records.append(i)
+            zero_samples.update((i, j) for j, value in enumerate(raw)
+                                if value == 0)
+        elif flags or not lo:
             raise ValueError(f"invalid measurement record {i}")
         overhead = clock["overhead_median"]
         if not i and overhead != mid:
@@ -189,6 +249,14 @@ def decode(data, build_id, use_nominal=False):
             "capture_sha256": digest, "results_version": version, **clock,
             **{f"after_{name}": value for name, value in after.items()},
         })
+    if version == 3:
+        failures = describe_failures(data[records_end:], zero_samples)
+        if record_failure:
+            if incorrect_records:
+                failures.append(f"correctness failures: {incorrect_records}")
+            if not failures:
+                raise ValueError("invalid run: status=0x4 without record failures")
+            raise ValueError("invalid run: status=0x4; " + "\n".join(failures))
     return rows
 
 

@@ -7,7 +7,7 @@ measurements and metadata for public fixtures. Human review and a
 separate deployment decision are required.
 
 For the nominal 152 MHz experiment, use the [experimental procedure](experimental-152mhz.md)
-for clock setup, SRAM ABI v2, image inspection and deployment review.
+for clock setup, SRAM ABI v3, image inspection and deployment review.
 The 4 MHz clock, ABI v1, addresses and capture commands below describe
 the preserved baseline on benchmark/stm32u5-aes-gcm.
 
