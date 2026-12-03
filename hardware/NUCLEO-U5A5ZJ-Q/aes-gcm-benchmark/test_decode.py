@@ -191,6 +191,7 @@ class DecoderTests(unittest.TestCase):
             (3, 0xfffffff0, 10, 0, 1, "consistent with rollover"),
             (4, 10, 10, 0, 1, "made no progress"),
             (5, 1, 1 + (1 << 24), 0, 1, "reached the cycle limit"),
+            (5, 0xfffffff0, (1 << 24) - 16, 0, 1, "reached the cycle limit"),
         )
         for reason, before, after, flag, enabled, label in states:
             with self.subTest(reason=reason):

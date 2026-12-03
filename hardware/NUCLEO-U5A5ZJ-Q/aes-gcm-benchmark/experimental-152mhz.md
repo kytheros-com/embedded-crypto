@@ -175,16 +175,14 @@ brackets the narrower DWT measurement interval.
 | --- | --- |
 | 1 | SysTick COUNTFLAG was set at the post-window read |
 | 2 | DWT CYCCNTENA was clear at the post-window read |
-| 3 | Closing DWT count was lower than opening count, so checked_sub failed |
+| 3 | Reserved for earlier v3 captures in which checked_sub rejected a lower closing DWT count |
 | 4 | DWT timestamps were equal, giving zero progress |
-| 5 | Non-reversed DWT delta was at least 2²⁴ cycles |
+| 5 | The unsigned modular DWT delta was at least 2²⁴ cycles |
 
-Valid samples retain the original checked subtraction and the
-1 through 2²⁴−1 limit. A rejected sample remains zero and sets the
-same flags. Code 3 with COUNTFLAG=0, CYCCNTENA=1 and a nonzero
-modular delta near 15,900,372 would support rollover in the
-reported case. The two endpoint reads cannot independently rule
-out external counter writes or transient counter disablement.
+The target diagnostics supported rollover. The timer now computes
+the unsigned modular delta after both guard checks and accepts values
+in 1 through 2²⁴−1. A rejected sample remains zero and sets the same
+flags. The decoder continues to interpret code 3 in earlier v3 captures.
 
 ### ABI v3
 
@@ -204,9 +202,7 @@ raw zeros. Status 0x04 still fails decoding. The diagnostic message on
 stderr contains the timer values and any omitted count. No CSV is
 created for a failed capture. V1 and the 152 MHz v2 format still decode.
 
-If the new capture identifies rollover, review a separate change to
-use wrapping_sub after the existing guard checks, retaining the
-nonzero and <2²⁴ filters. With uninterrupted core-clock SysTick,
+With uninterrupted core-clock SysTick,
 a clear COUNTFLAG bounds the bracketed window below 2²⁴ core cycles,
 well below one 2³²-cycle DWT period. That rules out multiple wraps
 within the interval and makes the modular difference unambiguous
@@ -222,13 +218,13 @@ link map and target/benchmark-build.json together.
 
 | Reviewed Linux release | Value |
 | --- | --- |
-| Build ID | ff6b4d76c5d4f76145ec9307bf84341cba4726d64ecb3469055d8baf9df02aea |
-| ELF SHA-256 | 2f765beafb6962634469bf57741cf75ba930cc06c770d04bc0a4dfee25196b20 |
-| Flash load starts | 0x08000000, 0x08000258, 0x0800847c |
+| Build ID | 03af483f032751da0b413056ae27c1ba1a676ef6aa83a61eece24685dd42425e |
+| ELF SHA-256 | e11d4956cbcdf40a8950bf1fc28721fddbafbe7380695722c0fe3f231013e517 |
+| Flash load starts | 0x08000000, 0x08000258, 0x08008474 |
 | Entry and initial MSP | 0x08000259, 0x200c0000 |
-| Flash image | 34,656 bytes through 0x0800875f |
+| Flash image | 34,648 bytes through 0x08008757 |
 | Padded image | 34,656 bytes through 0x0800875f. Bank 1 pages 0–4, each 8 KiB |
-| Padded image SHA-256 | 07c32a86d2f323c607f1be2a66a6a141179e551c165b583d0b5450ed9dad0307 |
+| Padded image SHA-256 | 338fb4df1bb038185520c51f30266504168351c59a4c8a9978a30335a9ef6e40 |
 | BENCH_RESULTS | 0x20000000, 34,756 bytes (0x87c4) |
 | Zeroed SRAM span | 0x20000000 up to 0x200147d0, exclusive |
 
@@ -236,10 +232,10 @@ GNU readelf, nm and objdump independently checked load segments,
 entry, SRAM symbols and the linked divider/switch/dwell sequence.
 Both dwells lower to 1,025-iteration decrement/branch loops. The
 image has no file-backed SRAM data. GNU ARM objcopy and Python
-produced and checked the contiguous image, which was already 16-byte
-aligned. Objdump shows the same timing-window instruction sequence
-(callback dispatch and closing barriers) as the previous ELF, with
-register allocation differences. Diagnostic reads and stores follow
+produced and checked the contiguous image with eight bytes of 0xff
+padding to a 16-byte boundary. Objdump shows the same timing-window
+instructions as the earlier diagnostic ELF. The modular subtraction,
+guard evaluation, and diagnostic reads and stores follow
 the closing DWT load. Code layout and untimed work can shift the
 point in the run where CYCCNT crosses zero.
 
@@ -313,7 +309,7 @@ python3 /path/to/aes-gcm-benchmark/decode.py \
    Preserve any successful CSV separately. Repeat from a separate
    hardware reset if needed to reproduce a rejection. Review DONE, status, checks, clock snapshots,
    all 446 records and raw sample limits before comparing cycles and
-   inferred elapsed time. The diagnostic target run is pending.
+   inferred elapsed time. The corrected firmware has not been run on target.
 4. Use Connect Under Reset with NRST connected if Hot Plug fails or
    boot stalls. Hardware reset restores the reset clock; if the same
    image boots again it will attempt the transition again. Restore the
