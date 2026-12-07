@@ -4,7 +4,12 @@ use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 pub const HEADER: usize = 76;
 pub const STRIDE: usize = 13;
-pub const COUNT: usize = 203;
+pub const COUNT: usize = if crate::marginal::ENABLED {
+    crate::marginal::RECORDS
+} else {
+    203
+};
+const VERSION: u32 = if crate::marginal::ENABLED { 3 } else { 2 };
 pub const SAMPLES: usize = 9;
 
 static FAST_AES_RESULTS: [AtomicU32; HEADER + STRIDE * COUNT] =
@@ -31,7 +36,7 @@ pub fn initialize(reset: u32) {
         0,
         &[
             u32::from_le_bytes(*b"FAG1"),
-            2,
+            VERSION,
             HEADER as u32 * 4,
             STRIDE as u32 * 4,
             0,
@@ -70,10 +75,23 @@ pub fn complete(status: u32) {
     cortex_m::asm::dsb();
 }
 
-pub fn record(id: u32, size: usize, aad: usize, dec: bool) -> usize {
+pub fn record(
+    id: u32,
+    size_in_bytes: usize,
+    aad_in_bytes: usize,
+    dec: bool,
+) -> usize {
     let index = get(5) as usize;
     let offset = HEADER + index * STRIDE;
-    save(offset, &[id, size as u32, aad as u32, u32::from(dec)]);
+    save(
+        offset,
+        &[
+            id,
+            size_in_bytes as u32,
+            aad_in_bytes as u32,
+            u32::from(dec),
+        ],
+    );
     set(5, index as u32 + 1);
     offset + 4
 }
