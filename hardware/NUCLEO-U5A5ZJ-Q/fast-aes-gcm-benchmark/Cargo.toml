@@ -11,6 +11,7 @@ publish = false
 [features]
 marginal = []
 icache = ["marginal"]
+optimized-payload = ["icache"]
 
 [dependencies]
 cortex-m = { version = "=0.7.10", features = ["critical-section-single-core"] }

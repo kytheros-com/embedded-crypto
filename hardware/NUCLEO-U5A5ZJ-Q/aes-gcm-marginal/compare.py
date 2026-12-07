@@ -83,6 +83,8 @@ def validate_pair(off, on):
     if (old.implementation != new.implementation
             or old.cache_configuration != "icache_disabled"
             or new.cache_configuration != "icache_two_way"
+            or old.payload_implementation != "baseline"
+            or new.payload_implementation != "baseline"
             or old.capture_id == new.capture_id
             or old.capture_sha256 == new.capture_sha256):
         raise ValueError("expected distinct disabled and two-way captures of one implementation")
@@ -98,7 +100,10 @@ def validate_pair(off, on):
         a, b = (m["inputs"].get(BOARD + path) for m in (old_manifest, new_manifest))
         if a is None or (a != b and (a, b) != REVIEWED_TRANSITIONS[path]):
             raise ValueError(f"incompatible profile or workload digest: {path}")
-    a, b = old_rows[0], new_rows[0]
+    validate_clocks(old_rows[0], new_rows[0])
+
+
+def validate_clocks(a, b):
     for field, mask in CLOCK_MASKS.items():
         for prefix in ("", "after_"):
             name = prefix + field
@@ -116,16 +121,24 @@ def indexed(rows):
 
 
 def compare(off, on):
-    disabled, enabled = indexed(off), indexed(on)
+    return compare_metrics(
+        off, on, ("off", "on"), "cache_speedup",
+        (("icache_disabled", "baseline"), ("icache_two_way", "baseline")),
+    )
+
+
+def compare_metrics(first, second, labels, speedup_field, profiles):
+    disabled, enabled = indexed(first), indexed(second)
     if not disabled or disabled.keys() != enabled.keys():
         raise ValueError("missing or mismatched metric descriptors")
     output = []
     reference = ST_BLOCK_CYCLES / BLOCK_BYTES
     for key, old in disabled.items():
         new = enabled[key]
-        if (old["cache_configuration"], new["cache_configuration"]) != (
-                "icache_disabled", "icache_two_way"):
-            raise ValueError("unexpected metric cache configuration")
+        actual = tuple((r["cache_configuration"], r["payload_implementation"])
+                       for r in (old, new))
+        if actual != profiles:
+            raise ValueError("unexpected metric experiment configuration")
         a, b = old["cycles_per_byte"], new["cycles_per_byte"]
         defined = a is not None and b is not None
         reduction = a - b if defined else None
@@ -134,18 +147,18 @@ def compare(off, on):
         output.append({
             **dict(zip(KEYS, key)),
             **{f"{label}_{name}": value
-               for label, row in (("off", old), ("on", new))
+               for label, row in zip(labels, (old, new))
                for name, value in row.items()
                if name not in KEYS},
             "absolute_reduction": reduction,
-            "cache_speedup": a / b if defined and a > 0 and b > 0 else None,
+            speedup_field: a / b if defined and a > 0 and b > 0 else None,
             "fractional_cycle_reduction": reduction / a
             if defined and a > 0 else None,
             "comparison_status": "undefined_cost" if not defined else
             "nonpositive_cost" if min(a, b) <= 0 else "positive_costs",
-            "off_signed_excess_cycles_per_block": BLOCK_BYTES * a - ST_BLOCK_CYCLES
+            f"{labels[0]}_signed_excess_cycles_per_block": BLOCK_BYTES * a - ST_BLOCK_CYCLES
             if hardware else None,
-            "on_signed_excess_cycles_per_block": BLOCK_BYTES * b - ST_BLOCK_CYCLES
+            f"{labels[1]}_signed_excess_cycles_per_block": BLOCK_BYTES * b - ST_BLOCK_CYCLES
             if hardware else None,
             "fraction_original_excess_eliminated": reduction / (a - reference)
             if hardware and a > reference and b > 0 else None,

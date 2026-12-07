@@ -3,6 +3,7 @@
 use stm32u5::stm32u5a5::{AES, RCC};
 
 const POLLS: u32 = 4096;
+const LENGTH_MISMATCH: u32 = 0x302;
 
 #[derive(Clone, Copy)]
 pub struct Failure(pub u32, pub u32, pub u32);
@@ -59,11 +60,25 @@ impl Accelerator<'_> {
         self.0.icr().write(|w| w.ccf().clear());
     }
 
-    fn block(&self, input: [u32; 4], output: bool) -> Result<[u8; 16]> {
+    fn write_and_wait(&self, input: [u32; 4]) -> Result<()> {
         for word in input {
             self.0.dinr().write(|w| w.din().set(word));
         }
-        self.wait(1, 2)?;
+        self.wait(1, 2)
+    }
+
+    fn acknowledge_and_check(&self) -> Result<()> {
+        self.clear_completion();
+        let sr = self.0.sr().read().bits();
+        let isr = self.0.isr().read().bits();
+        if sr & 6 != 0 || isr & 6 != 0 {
+            return Err(Failure(3, sr, isr));
+        }
+        Ok(())
+    }
+
+    fn block(&self, input: [u32; 4], output: bool) -> Result<[u8; 16]> {
+        self.write_and_wait(input)?;
         let mut bytes = [0; 16];
         if output {
             for chunk in bytes.as_chunks_mut::<4>().0 {
@@ -71,13 +86,15 @@ impl Accelerator<'_> {
                 *chunk = word.to_be_bytes();
             }
         }
-        self.clear_completion();
-        let sr = self.0.sr().read().bits();
-        let isr = self.0.isr().read().bits();
-        if sr & 6 != 0 || isr & 6 != 0 {
-            return Err(Failure(3, sr, isr));
-        }
+        self.acknowledge_and_check()?;
         Ok(bytes)
+    }
+
+    fn payload_words(&self, input: [u32; 4]) -> Result<[u32; 4]> {
+        self.write_and_wait(input)?;
+        let words = core::array::from_fn(|_| self.0.doutr().read().bits());
+        self.acknowledge_and_check()?;
+        Ok(words)
     }
 
     pub fn ecb(&self, input: &[u8; 16]) -> Result<[u8; 16]> {
@@ -120,20 +137,49 @@ impl Accelerator<'_> {
         output: &mut [u8],
         dec: bool,
     ) -> Result<()> {
+        let length_error =
+            Failure(LENGTH_MISMATCH, input.len() as u32, output.len() as u32);
+        if cfg!(feature = "optimized-payload") {
+            return stm32u5_fast_aes_gcm_benchmark::payload::process(
+                input,
+                output,
+                dec,
+                length_error,
+                || self.enter_payload(),
+                |words, padding_in_bytes| {
+                    if padding_in_bytes != 0 {
+                        self.set_padding(padding_in_bytes);
+                    }
+                    self.payload_words(words)
+                },
+            );
+        }
+        if input.len() != output.len() {
+            return Err(length_error);
+        }
         if input.is_empty() {
             return Ok(());
         }
-        let aes = self.0;
-        aes.cr().modify(|_, w| w.gcmph().payload().en().enabled());
+        self.enter_payload();
         for (src, dst) in input.chunks(16).zip(output.chunks_mut(16)) {
             if !dec && src.len() < 16 {
                 let padding_in_bytes = (16 - src.len()) as u8;
-                aes.cr().modify(|_, w| w.npblb().set(padding_in_bytes));
+                self.set_padding(padding_in_bytes);
             }
             let block = self.block(padded(src), true)?;
             dst.copy_from_slice(&block[..src.len()]);
         }
         Ok(())
+    }
+
+    fn enter_payload(&self) {
+        self.0
+            .cr()
+            .modify(|_, w| w.gcmph().payload().en().enabled());
+    }
+
+    fn set_padding(&self, padding_in_bytes: u8) {
+        self.0.cr().modify(|_, w| w.npblb().set(padding_in_bytes));
     }
 
     pub fn finish(

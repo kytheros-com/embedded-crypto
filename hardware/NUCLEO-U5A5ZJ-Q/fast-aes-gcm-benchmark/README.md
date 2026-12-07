@@ -180,3 +180,7 @@ SUPERCOP-style and per-interval costs from a separate evidence ABI.
 
 The [ICACHE variant](../aes-gcm-marginal/icache.md) adds a separate
 cache-enabled build, validated programming image, and capture comparison.
+
+The [full-block payload optimization](optimized-payload.md) adds an
+explicitly selected ICACHE-enabled driver, linked-code comparison,
+and paired host analysis.

@@ -66,6 +66,26 @@ def build_identity(metadata, elf):
     return identity
 
 
+OPTIMIZED_FEATURES = "marginal,icache,optimized-payload"
+OPTIMIZED_TARGET_DIR = "target/marginal-icache-optimized-payload"
+
+
+def payload_profile(manifest, version):
+    """Resolve implementation from the verified manifest and capture ABI."""
+    command = manifest["command"]
+    if not isinstance(command, list):
+        raise ValueError("invalid build command in manifest")
+    if not any(isinstance(arg, str) and "optimized-payload" in arg
+               for arg in command):
+        return "baseline"
+    expected = ["cargo", "+1.98.1", "build", "--release", "--locked",
+                "--target", "thumbv8m.main-none-eabi", "--target-dir",
+                OPTIMIZED_TARGET_DIR, "--features", OPTIMIZED_FEATURES]
+    if version != 4 or command != expected:
+        raise ValueError("optimized payload build command or ABI mismatch")
+    return "optimized_full_blocks"
+
+
 def execution(values, version):
     scheme, state, reset = values[8:11]
     if version == 1:
@@ -175,9 +195,12 @@ def main():
     parser.add_argument("--capture-id", type=uuid.UUID, required=True)
     args = parser.parse_args()
     try:
-        identity = build_identity(json.loads(args.manifest.read_text()),
-                                  args.elf.read_bytes())
+        metadata = json.loads(args.manifest.read_text())
+        identity = build_identity(metadata, args.elf.read_bytes())
         rows = decode(args.capture.read_bytes(), identity, args.capture_id)
+        profile = payload_profile(metadata, rows[0]["abi_version"])
+        for row in rows:
+            row["payload_implementation"] = profile
         with args.csv.open("x", newline="") as output:
             writer = csv.DictWriter(output, fieldnames=list(rows[0]))
             writer.writeheader()

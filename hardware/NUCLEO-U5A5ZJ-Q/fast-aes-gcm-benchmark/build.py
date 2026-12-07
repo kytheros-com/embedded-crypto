@@ -27,13 +27,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--marginal", action="store_true")
     parser.add_argument("--icache", action="store_true")
+    parser.add_argument("--optimized-payload", action="store_true")
     args = parser.parse_args()
     if args.icache and not args.marginal:
         parser.error("--icache requires --marginal")
+    if args.optimized_payload and not args.icache:
+        parser.error("--optimized-payload requires --marginal --icache")
     os.chdir(HERE)
     target_dir = "target/marginal" if args.marginal else "target"
     if args.icache:
         target_dir = "target/marginal-icache"
+    if args.optimized_payload:
+        target_dir = "target/marginal-icache-optimized-payload"
     aes = ROOT / "crates/cryptographic_primitives/kytheros_aes"
     inputs = [
         ROOT / "Cargo.toml", ROOT / "rust-toolchain.toml",
@@ -50,7 +55,12 @@ def main():
     command = ["cargo", "+1.98.1", "build", "--release", "--locked",
                "--target", TARGET, "--target-dir", target_dir]
     if args.marginal:
-        command.extend(["--features", "marginal,icache" if args.icache else "marginal"])
+        features = ["marginal"]
+        if args.icache:
+            features.append("icache")
+        if args.optimized_payload:
+            features.append("optimized-payload")
+        command.extend(["--features", ",".join(features)])
     elf = HERE / target_dir / TARGET / "release" / ELF.name
     compiler = subprocess.check_output(
         ["rustc", "+1.98.1", "-vV"], text=True
