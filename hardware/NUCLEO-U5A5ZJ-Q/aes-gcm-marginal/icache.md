@@ -127,7 +127,7 @@ installed firmware must use the original artifacts for that image.
 
 ```sh
 impl=software                          # or hardware
-profile=marginal-icache                # or marginal
+profile=marginal-icache                # or marginal, or marginal-icache-optimized-payload
 case "$impl" in
   software) suite=aes-gcm-benchmark; symbol=BENCH_RESULTS ;;
   hardware) suite=fast-aes-gcm-benchmark; symbol=FAST_AES_RESULTS ;;
@@ -136,7 +136,7 @@ case "$impl:$profile" in
   software:marginal) bytes=15072 ;;
   hardware:marginal) bytes=10028 ;;
   software:marginal-icache) bytes=15136 ;;
-  hardware:marginal-icache) bytes=10092 ;;
+  hardware:marginal-icache|hardware:marginal-icache-optimized-payload) bytes=10092 ;;
 esac
 artifacts="$suite/target/$profile"
 elf="$artifacts/thumbv8m.main-none-eabi/release/stm32u5-$suite"
@@ -208,3 +208,7 @@ Keep partial captures and transcripts as evidence. For comparison, set
 ```sh
 python3 -B aes-gcm-marginal/compare.py "$impl" "$off" "$on" "$on/comparison.csv"
 ```
+
+The [fast AES full-block experiment](../fast-aes-gcm-benchmark/optimized-payload.md)
+uses the separate `marginal-icache-optimized-payload` profile and its
+own source comparison command.

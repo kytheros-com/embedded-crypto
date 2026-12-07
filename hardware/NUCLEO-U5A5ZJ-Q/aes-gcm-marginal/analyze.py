@@ -31,6 +31,7 @@ class Run:
     capture_sha256: str
     build_id: str
     cache_configuration: str = "icache_disabled"
+    payload_implementation: str = "baseline"
 
 
 @dataclass(frozen=True)
@@ -42,7 +43,7 @@ class Measurement:
     raw: tuple[int, ...]
 
 
-def decode_capture(implementation, data, build_id, capture_id):
+def decode_capture(implementation, data, build_id, capture_id, manifest=None):
     """Adapt the validated experiment ABI to analysis descriptors."""
     if implementation == "software":
         rows = SOFTWARE["decode"](data, build_id)
@@ -62,8 +63,12 @@ def decode_capture(implementation, data, build_id, capture_id):
     else:
         raise ValueError("unknown implementation")
 
+    profile = "baseline"
+    if implementation == "hardware" and manifest is not None:
+        profile = HARDWARE["payload_profile"](manifest, rows[0]["abi_version"])
     run = Run(implementation, str(capture_id), rows[0]["capture_sha256"],
-              build_id, rows[0].get("cache_configuration", "icache_disabled"))
+              build_id, rows[0].get("cache_configuration", "icache_disabled"),
+              profile)
     measurements = []
     for i, row in enumerate(rows):
         raw = (tuple(map(int, row["raw_samples"].split()))
@@ -71,6 +76,7 @@ def decode_capture(implementation, data, build_id, capture_id):
                tuple(row[f"cycles_{j}"] for j in range(1, 10)))
         row.update(capture_id=run.capture_id,
                    cache_configuration=run.cache_configuration,
+                   payload_implementation=run.payload_implementation,
                    flash_prefetch_enabled=bool(row["flash_acr"] & 0x100),
                    nominal_ahb_hz=row["nominal_hz"],
                    **sample_summary(raw))
@@ -97,10 +103,12 @@ def load_capture(implementation, capture, manifest_path, elf, capture_id):
     manifest = json.loads(manifest_path.read_text())
     build_id = HARDWARE["build_identity"](manifest, elf.read_bytes())
     run, rows, measurements = decode_capture(
-        implementation, capture.read_bytes(), build_id, capture_id)
+        implementation, capture.read_bytes(), build_id, capture_id, manifest)
     command = manifest["command"]
     features = ("marginal,icache" if run.cache_configuration == "icache_two_way"
                 else "marginal")
+    if run.payload_implementation == "optimized_full_blocks":
+        features = HARDWARE["OPTIMIZED_FEATURES"]
     if not isinstance(command, list) or command[-2:] != ["--features", features]:
         raise ValueError("manifest features disagree with evidence ABI")
     return run, rows, measurements, manifest
@@ -143,8 +151,8 @@ def metric_row(run, direction, window, timings, name, lower, upper):
     width = upper if lower is None else upper - lower
     delta = hi[1] if lower is None else hi[1] - lo[1]
     cost = delta / width if width else None
-    compare = (run.implementation == "hardware" and lower is not None
-               and cost > 0)
+    throughput = run.implementation == "hardware" and cost is not None and cost > 0
+    compare = throughput and lower is not None
     return {
         **vars(run), "direction": direction, "timing_window": window,
         "metric": name, "payload_bytes": upper if lower is None else lower,
@@ -156,13 +164,14 @@ def metric_row(run, direction, window, timings, name, lower, upper):
                                     "subsequent_min", "subsequent_median",
                                     "subsequent_max"), stats)},
         "delta_cycles": delta if width else None, "cycles_per_byte": cost,
+        "cycles_per_block": BLOCK_BYTES * cost if cost is not None else None,
         "positive_throughput_eligible": "" if cost is None else cost > 0,
         "excess_cycles_per_block": BLOCK_BYTES * cost - ST_BLOCK_CYCLES
         if compare else None,
         "reference_throughput_fraction": ST_BLOCK_CYCLES / BLOCK_BYTES / cost
         if compare else None,
-        "nominal_152_mbit_s": 8 * NOMINAL_MHZ / cost if compare else None,
-        "projected_160_mbit_s": 8 * PROJECTED_MHZ / cost if compare else None,
+        "nominal_152_mbit_s": 8 * NOMINAL_MHZ / cost if throughput else None,
+        "projected_160_mbit_s": 8 * PROJECTED_MHZ / cost if throughput else None,
     }
 
 

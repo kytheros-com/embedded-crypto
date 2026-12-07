@@ -1,7 +1,9 @@
 //! Locate the board linker script and emit a map for evidence review.
 
 fn main() {
-    let map = if cfg!(feature = "icache") {
+    let map = if cfg!(feature = "optimized-payload") {
+        "target/marginal-icache-optimized-payload/benchmark.map"
+    } else if cfg!(feature = "icache") {
         "target/marginal-icache/benchmark.map"
     } else if cfg!(feature = "marginal") {
         "target/marginal/benchmark.map"

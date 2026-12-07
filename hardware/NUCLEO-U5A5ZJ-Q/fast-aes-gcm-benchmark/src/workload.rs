@@ -38,7 +38,52 @@ fn correctness(aes: &Accelerator<'_>) -> Result<()> {
     }
     aes.load(&empty::KEY)?;
     aes.start(&empty::IV, &[], false)?;
-    check(5, aes.finish(0, 0)? == empty::TAG)
+    check(5, aes.finish(0, 0)? == empty::TAG)?;
+    if cfg!(feature = "optimized-payload") {
+        mixed_alignment(aes)?;
+    }
+    Ok(())
+}
+
+// A mixed full/tail payload with nonempty AAD and deliberately different
+// input and output alignments exercises the board path before timing.
+fn mixed_alignment(aes: &Accelerator<'_>) -> Result<()> {
+    const PAYLOAD_IN_BYTES: usize = 33;
+    #[repr(align(4))]
+    struct Buffer([u8; PAYLOAD_IN_BYTES + 3]);
+
+    let mut source = Buffer([0; PAYLOAD_IN_BYTES + 3]);
+    let mut output = Buffer([0; PAYLOAD_IN_BYTES + 3]);
+    let mut recovered = Buffer([0; PAYLOAD_IN_BYTES + 3]);
+    let plaintext = &mut source.0[1..1 + PAYLOAD_IN_BYTES];
+    let ciphertext = &mut output.0[2..2 + PAYLOAD_IN_BYTES];
+    let recovered = &mut recovered.0[3..3 + PAYLOAD_IN_BYTES];
+    for (i, byte) in plaintext.iter_mut().enumerate() {
+        *byte = (i as u8).wrapping_mul(73).wrapping_add(19);
+    }
+
+    let soft = Aes256::new(&AES_KEY);
+    let mut reference = Encryptor::new(&soft, &IV);
+    let mut expected = [0; PAYLOAD_IN_BYTES];
+    expected.copy_from_slice(plaintext);
+    reference.update_aad(&AAD).unwrap();
+    reference.encrypt_in_place(&mut expected).unwrap();
+    let expected_tag = reference.finalize().unwrap();
+
+    aes.load(&AES_KEY)?;
+    aes.start(&IV, &AAD, false)?;
+    aes.payload(plaintext, ciphertext, false)?;
+    let tag = aes.finish(AAD.len(), PAYLOAD_IN_BYTES)?;
+    if ciphertext != expected || !matches_tag(&expected_tag, &tag) {
+        return Err(Failure(0x106, 0, 0));
+    }
+    aes.start(&IV, &AAD, true)?;
+    aes.payload(ciphertext, recovered, true)?;
+    let tag = aes.finish(AAD.len(), PAYLOAD_IN_BYTES)?;
+    if !matches_tag(&expected_tag, &tag) || recovered != plaintext {
+        return Err(Failure(0x107, 0, 0));
+    }
+    Ok(())
 }
 
 fn check(bit: u32, passed: bool) -> Result<()> {
