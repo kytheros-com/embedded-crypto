@@ -11,10 +11,13 @@ mod results;
 mod timing;
 mod vectors;
 
+#[path = "../../aes-gcm-marginal/matrix.rs"]
+mod marginal;
+
 use core::panic::PanicInfo;
 use cortex_m_rt::entry;
 
-const BUFFER_IN_BYTES: usize = 16_384;
+const BUFFER_IN_BYTES: usize = marginal::MAX_IN_BYTES;
 
 #[entry]
 fn main() -> ! {

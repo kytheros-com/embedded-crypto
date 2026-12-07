@@ -7,6 +7,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import runpy
 import struct
 
 HEADER = struct.Struct("<26I40s40s64s")
@@ -52,6 +53,9 @@ def matrix():
 
 
 CASES = tuple(matrix())
+MARGINAL_CASES = runpy.run_path(str(
+    Path(__file__).resolve().parents[1] / "aes-gcm-marginal/matrix.py"
+))["SOFTWARE_CASES"]
 CAPTURE_SIZE = HEADER.size + RECORD.size * len(CASES)
 
 
@@ -99,7 +103,7 @@ def inferred_152(clock):
     return 16_000_000 * n // (m * r)
 
 
-def describe_failures(trailer, zero_samples):
+def describe_failures(trailer, zero_samples, cases=CASES):
     total, = struct.unpack_from("<I", trailer)
     if total != len(zero_samples):
         raise ValueError("timing diagnostic count disagrees with raw samples")
@@ -126,7 +130,7 @@ def describe_failures(trailer, zero_samples):
         if reason not in REJECTIONS or reason != expected:
             raise ValueError("timing diagnostic reason disagrees with state")
         reported.add(key)
-        category = NAMES[CASES[case][0]]
+        category = NAMES[cases[case][0]]
         messages.append(
             f"record {case} ({category}) sample {sample}: {REJECTIONS[reason]}; "
             f"before={before:#010x} after={after:#010x} "
@@ -142,12 +146,13 @@ def decode(data, build_id, use_nominal=False):
     if len(data) < 16:
         raise ValueError("capture has too few bytes")
     magic, version, header_size, record_size = struct.unpack_from("<4I", data)
-    layout = {1: HEADER, 2: HEADER_V2, 3: HEADER_V2}.get(version)
+    layout = {1: HEADER, 2: HEADER_V2, 3: HEADER_V2, 4: HEADER_V2}.get(version)
+    cases = MARGINAL_CASES if version == 4 else CASES
     if (magic != MAGIC or layout is None or header_size != layout.size
             or record_size != RECORD.size):
         raise ValueError("unexpected magic, version or dimensions")
-    records_end = layout.size + RECORD.size * len(CASES)
-    expected_size = records_end + (TRAILER_IN_BYTES if version == 3 else 0)
+    records_end = layout.size + RECORD.size * len(cases)
+    expected_size = records_end + (TRAILER_IN_BYTES if version >= 3 else 0)
     if len(data) != expected_size:
         raise ValueError(f"expected {expected_size} bytes, got {len(data)}")
     header = layout.unpack_from(data)
@@ -166,8 +171,8 @@ def decode(data, build_id, use_nominal=False):
         evidence = " ".join(f"{name}={clock[name]:#010x}" for name in names)
         raise ValueError(f"clock initialization failed ({status:#x}, "
                          f"{CLOCK_FAILURES[status]}): {evidence}")
-    record_failure = version == 3 and status == 4
-    if (status and not record_failure) or checks != 0xff or count != len(CASES):
+    record_failure = version >= 3 and status == 4
+    if (status and not record_failure) or checks != 0xff or count != len(cases):
         raise ValueError(f"invalid run: status={status:#x} checks={checks:#x} "
                          f"count={count}")
     after = {}
@@ -182,6 +187,11 @@ def decode(data, build_id, use_nominal=False):
                 or clock["dbg_idcode"] != after["dbg_idcode"]
                 or clock["cpuid"] != after["cpuid"]):
             raise ValueError("inconsistent 152 MHz clock evidence")
+    if version == 4 and any(
+        snapshot["flash_acr"] & 0x100 or snapshot["icache_cr"] & 1
+        for snapshot in (clock, after)
+    ):
+        raise ValueError("unexpected cache state")
     if (clock["primask"] != 1 or not clock["demcr"] & (1 << 24)
             or clock["dwt_ctrl"] & ((1 << 25) | 1) != 1):
         raise ValueError("unexpected interrupt mask or DWT controls")
@@ -206,7 +216,7 @@ def decode(data, build_id, use_nominal=False):
     zero_samples = set()
     incorrect_records = []
     for i, (case, words) in enumerate(zip(
-        CASES, struct.iter_unpack(RECORD.format, data[layout.size:records_end])
+        cases, struct.iter_unpack(RECORD.format, data[layout.size:records_end])
     )):
         category, n, aad, update, iterations, samples, lo, mid, hi, flags = (
             words[:10]
@@ -251,8 +261,8 @@ def decode(data, build_id, use_nominal=False):
             "capture_sha256": digest, "results_version": version, **clock,
             **{f"after_{name}": value for name, value in after.items()},
         })
-    if version == 3:
-        failures = describe_failures(data[records_end:], zero_samples)
+    if version >= 3:
+        failures = describe_failures(data[records_end:], zero_samples, cases)
         if record_failure:
             if incorrect_records:
                 failures.append(f"correctness failures: {incorrect_records}")

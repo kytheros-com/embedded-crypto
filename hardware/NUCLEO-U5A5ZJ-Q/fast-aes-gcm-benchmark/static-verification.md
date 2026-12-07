@@ -56,3 +56,6 @@ each, and preserved corrupted raw evidence without emitting a CSV.
 The Rust journal tests simulate committed writes, corrupted fields,
 and reset at each write prefix. Actual reset retention and writes
 interrupted on the MCU remain unverified.
+
+See [marginal configuration static verification](../aes-gcm-marginal/static-verification.md)
+for the optional image's linker footprint and evidence layout checks.

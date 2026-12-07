@@ -120,3 +120,6 @@ tree includes existing Markdown hard breaks, blank lines and
 transcript trailing whitespace flagged by `git diff --cached --check`.
 These historical bytes were preserved. There are no introduced lint
 suppressions or skipped tests.
+
+See [marginal configuration static verification](../aes-gcm-marginal/static-verification.md)
+for the optional image's linker footprint and evidence layout checks.

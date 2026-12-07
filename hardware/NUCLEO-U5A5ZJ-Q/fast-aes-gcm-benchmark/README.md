@@ -171,3 +171,9 @@ word index. Stages 0x300 and 0x301 indicate output and tag mismatches.
 A failed run can publish DONE with partial records. The decoder verifies
 the full matrix, sample range, successful status, clocks, build linkage,
 and gate bits before creating a new CSV. It leaves raw input untouched.
+
+## Marginal AES-256-GCM experiment
+
+The optional [marginal timing configuration](../aes-gcm-marginal/README.md)
+measures contiguous, block-aligned workloads with zero AAD and exports
+SUPERCOP-style and per-interval costs from a separate evidence ABI.

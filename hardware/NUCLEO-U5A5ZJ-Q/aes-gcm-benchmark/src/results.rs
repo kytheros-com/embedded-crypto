@@ -2,10 +2,18 @@
 
 use core::{mem::size_of, ptr};
 
-use crate::platform::{Timer, TimingFailure};
+use crate::{
+    marginal,
+    platform::{Timer, TimingFailure},
+};
 
 pub const SAMPLES: usize = 9;
-pub const RECORDS: usize = 446;
+pub const RECORDS: usize = if marginal::ENABLED {
+    marginal::RECORDS
+} else {
+    446
+};
+const VERSION: u32 = if marginal::ENABLED { 4 } else { 3 };
 pub const MAGIC: u32 = u32::from_le_bytes(*b"GCB1");
 pub const DONE: u32 = u32::from_le_bytes(*b"DONE");
 pub const EXPECTED_CHECKS: u32 = 0xff;
@@ -131,8 +139,11 @@ const _: () =
 const _: () = assert!(size_of::<Record>() == 76);
 const _: () = assert!(size_of::<Diagnostic>() == 32);
 const _: () = assert!(size_of::<Diagnostics>() == 516);
-const _: () = assert!(size_of::<Results>() == 34_756);
-const _: () = assert!(core::mem::offset_of!(Results, diagnostics) == 34_240);
+const RECORDS_END: usize = HEADER_IN_BYTES + RECORDS * size_of::<Record>();
+const _: () =
+    assert!(size_of::<Results>() == RECORDS_END + size_of::<Diagnostics>());
+const _: () =
+    assert!(core::mem::offset_of!(Results, diagnostics) == RECORDS_END);
 
 #[used]
 // SAFETY: Unique externally visible symbol, in zero-initialized SRAM.
@@ -168,7 +179,7 @@ pub fn run(benchmark: impl FnOnce(&mut Results)) -> ! {
     unsafe {
         let results = &mut *pointer;
         results.magic = MAGIC;
-        results.version = 3;
+        results.version = VERSION;
         results.header_in_bytes = HEADER_IN_BYTES as u32;
         results.record_in_bytes = size_of::<Record>() as u32;
         results.source = *SOURCE;
@@ -203,10 +214,19 @@ impl Results {
     #[inline(never)]
     fn record_failure(&mut self, record: &Record, failure: TimingFailure) {
         // Each group publishes its records in category order after sampling.
-        let offset = match record.category {
-            0..=5 => record.category,
-            6..=7 => record.category - 6,
-            _ => record.category - 8,
+        let offset = if marginal::ENABLED {
+            match record.category {
+                0 => 0,
+                10..=11 => record.category - 10,
+                14..=17 => record.category - 12,
+                _ => unreachable!(),
+            }
+        } else {
+            match record.category {
+                0..=5 => record.category,
+                6..=7 => record.category - 6,
+                _ => record.category - 8,
+            }
         };
         if let Some(entry) = self
             .diagnostics

@@ -7,6 +7,7 @@ use kytheros_aes::{
 };
 
 use crate::{
+    marginal,
     platform::Timer,
     results::{Record, Results, SAMPLES},
     vectors::{AAD, AES_CT, AES_CT2, AES_KEY, AES_PT, AES_PT2, PRODUCT},
@@ -30,6 +31,21 @@ pub fn run(
     ciphertext: &mut [u8],
     quarantine: &mut [u8],
 ) {
+    if marginal::ENABLED {
+        empty(results, timer);
+        for length_in_bytes in marginal::LENGTHS_IN_BYTES {
+            gcm(
+                results,
+                timer,
+                &mut message[..length_in_bytes],
+                &mut ciphertext[..length_in_bytes],
+                &mut quarantine[..length_in_bytes],
+                &[],
+                0,
+            );
+        }
+        return;
+    }
     primitives(results, timer);
     for length_in_bytes in LENGTHS_IN_BYTES {
         let message = &mut message[..length_in_bytes];
@@ -51,6 +67,14 @@ pub fn run(
             }
         }
     }
+}
+
+fn empty(results: &mut Results, timer: &mut Timer) {
+    let mut record = Record::new(0, 0, 0, 0, 1);
+    for _ in 0..SAMPLES {
+        results.measure(&mut record, timer, &mut || {});
+    }
+    results.push(record, true);
 }
 
 fn primitives(results: &mut Results, timer: &mut Timer) {
@@ -167,19 +191,32 @@ fn gcm(
     let mut correct = true;
     for _ in 0..SAMPLES {
         fill(message);
-        let mut enc = None;
-        results.measure(&mut records[0], timer, &mut || {
-            enc = Some(Encryptor::new(&aes, iv));
-        });
-        let mut enc = enc.unwrap();
-        results.measure(&mut records[1], timer, &mut || add_aad(&mut enc, aad));
+        let mut enc = if marginal::ENABLED {
+            let mut enc = Encryptor::new(&aes, iv);
+            add_aad(&mut enc, aad);
+            enc
+        } else {
+            let mut enc = None;
+            results.measure(&mut records[0], timer, &mut || {
+                enc = Some(Encryptor::new(&aes, iv));
+            });
+            let mut enc = enc.unwrap();
+            results.measure(&mut records[1], timer, &mut || {
+                add_aad(&mut enc, aad);
+            });
+            enc
+        };
         results.measure(&mut records[2], timer, &mut || {
             encrypt(&mut enc, message, update_in_bytes);
         });
         let mut tag = [0; 16];
-        results.measure(&mut records[4], timer, &mut || {
-            tag = enc.finalize().unwrap()
-        });
+        if marginal::ENABLED {
+            tag = enc.finalize().unwrap();
+        } else {
+            results.measure(&mut records[4], timer, &mut || {
+                tag = enc.finalize().unwrap();
+            });
+        }
         correct &= message == ciphertext && tag == expected;
 
         let mut dec = Decryptor::new(&aes, iv);
@@ -188,9 +225,13 @@ fn gcm(
             decrypt(&mut dec, ciphertext, quarantine, update_in_bytes);
         });
         let mut accepted = false;
-        results.measure(&mut records[5], timer, &mut || {
+        if marginal::ENABLED {
             accepted = dec.finalize(&expected).is_ok();
-        });
+        } else {
+            results.measure(&mut records[5], timer, &mut || {
+                accepted = dec.finalize(&expected).is_ok();
+            });
+        }
         correct &= accepted && matches_message(quarantine);
 
         for with_expansion in [false, true] {
@@ -226,8 +267,10 @@ fn gcm(
             correct &= accepted && matches_message(quarantine);
         }
     }
-    for record in records {
-        results.push(record, correct);
+    for (i, record) in records.into_iter().enumerate() {
+        if !marginal::ENABLED || matches!(i, 2 | 3 | 6..=9) {
+            results.push(record, correct);
+        }
     }
 }
 

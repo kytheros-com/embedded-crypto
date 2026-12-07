@@ -17,6 +17,9 @@ mod platform;
 use stm32u5_fast_aes_gcm_benchmark::timing;
 mod vectors;
 
+#[path = "../../aes-gcm-marginal/matrix.rs"]
+mod marginal;
+
 use core::panic::PanicInfo;
 use cortex_m_rt::entry;
 use stm32u5::stm32u5a5::Peripherals;

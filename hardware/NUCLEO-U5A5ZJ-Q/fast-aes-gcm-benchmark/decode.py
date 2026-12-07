@@ -25,10 +25,14 @@ CASES = [(0, 0, 0, 0), (1, 0, 0, 0), (2, 16, 0, 0)] + [
     for size in SIZES for aad in (0, 20) for dec in (0, 1)
     for category in range(3, 8)
 ]
+MARGINAL_CASES = runpy.run_path(str(
+    HERE.parent / "aes-gcm-marginal/matrix.py"
+))["HARDWARE_CASES"]
 FORMATS = {
     version: (header, struct.Struct(f"<{header + RECORD * len(CASES)}I"))
     for version, header in ((1, LEGACY_HEADER), (2, HEADER))
 }
+FORMATS[3] = (HEADER, struct.Struct(f"<{HEADER + RECORD * len(MARGINAL_CASES)}I"))
 NAMES = ("empty", "setup_key", "ecb", "gcm_init_aad", "gcm_payload",
          "gcm_final", "gcm_loaded_key", "gcm_full")
 
@@ -87,6 +91,7 @@ def decode(data, build_id, capture_id):
     if version not in FORMATS:
         raise ValueError("unsupported evidence version")
     header, layout = FORMATS[version]
+    cases = MARGINAL_CASES if version == 3 else CASES
     if len(data) != layout.size:
         raise ValueError(f"capture size must be {layout.size} bytes")
     values = layout.unpack(data)
@@ -97,7 +102,7 @@ def decode(data, build_id, capture_id):
     if values[6] or any(values[13:16]):
         raise ValueError(f"benchmark status {values[6]:#x}, "
                          f"diagnostics {values[13:16]}")
-    if values[5] != len(CASES) or values[7] != 0x3f:
+    if values[5] != len(cases) or values[7] != 0x3f:
         raise ValueError("incomplete matrix or failed correctness checks")
     if values[18] or not values[10] & 0xfe000000:
         raise ValueError("invalid reset or sample evidence")
@@ -123,7 +128,7 @@ def decode(data, build_id, capture_id):
 
     capture_sha = digest(data)
     rows = []
-    for i, (category, size, aad, dec) in enumerate(CASES):
+    for i, (category, size, aad, dec) in enumerate(cases):
         offset = header + i * RECORD
         record = values[offset:offset + RECORD]
         if record[:4] != (category, size, aad, dec):

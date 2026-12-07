@@ -229,3 +229,9 @@ cycles per byte where applicable. Use `--use-nominal-hz` only for a
 configuration-inferred throughput column. Record elapsed time or
 throughput as measured only when a separate frequency measurement
 provides that basis.
+
+## Marginal AES-256-GCM experiment
+
+The optional [marginal timing configuration](../aes-gcm-marginal/README.md)
+measures contiguous, block-aligned workloads with zero AAD and exports
+SUPERCOP-style and per-interval costs from a separate evidence ABI.

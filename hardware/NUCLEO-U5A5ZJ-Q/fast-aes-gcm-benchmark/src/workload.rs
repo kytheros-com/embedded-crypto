@@ -4,12 +4,13 @@ use kytheros_aes::{Aes256, gcm::Encryptor};
 
 use crate::{
     accelerator::{Accelerator, Failure, Result, matches_tag},
-    empty, evidence as ev,
+    empty, evidence as ev, marginal,
     platform::Timer,
     vectors::*,
 };
 
-const SIZES: [usize; 10] = [0, 16, 64, 128, 256, 512, 1024, 1500, 4096, 16_384];
+const SIZES_IN_BYTES: [usize; 10] =
+    [0, 16, 64, 128, 256, 512, 1024, 1500, 4096, 16_384];
 
 fn correctness(aes: &Accelerator<'_>) -> Result<()> {
     aes.load(&AES_KEY)?;
@@ -83,27 +84,45 @@ pub fn run(
 
 fn matrix(aes: &Accelerator<'_>, timer: &mut Timer) -> Result<()> {
     let empty = ev::record(0, 0, 0, false);
-    let setup = ev::record(1, 0, 0, false);
-    let ecb = ev::record(2, 16, 0, false);
-    for i in 0..ev::SAMPLES {
-        sample(timer, empty + i, || Ok(()))?;
-        sample(timer, setup + i, || aes.load(&AES_KEY))?;
-        if sample(timer, ecb + i, || aes.ecb(&AES_PT))? != AES_CT {
-            return Err(Failure(0x300, (ecb + i) as u32, 0));
+    if marginal::ENABLED {
+        for i in 0..ev::SAMPLES {
+            sample(timer, empty + i, || Ok(()))?;
+        }
+    } else {
+        let setup = ev::record(1, 0, 0, false);
+        let ecb = ev::record(2, 16, 0, false);
+        for i in 0..ev::SAMPLES {
+            sample(timer, empty + i, || Ok(()))?;
+            sample(timer, setup + i, || aes.load(&AES_KEY))?;
+            if sample(timer, ecb + i, || aes.ecb(&AES_PT))? != AES_CT {
+                return Err(Failure(0x300, (ecb + i) as u32, 0));
+            }
         }
     }
-    let input = cortex_m::singleton!(: [u8; 16_384] = [0; 16_384]).unwrap();
-    let cipher = cortex_m::singleton!(: [u8; 16_384] = [0; 16_384]).unwrap();
-    let work = cortex_m::singleton!(: [u8; 16_384] = [0; 16_384]).unwrap();
+    const BUFFER_IN_BYTES: usize = marginal::MAX_IN_BYTES;
+    let input = cortex_m::singleton!(: [u8; BUFFER_IN_BYTES] =
+        [0; BUFFER_IN_BYTES])
+    .unwrap();
+    let cipher = cortex_m::singleton!(: [u8; BUFFER_IN_BYTES] =
+        [0; BUFFER_IN_BYTES])
+    .unwrap();
+    let work = cortex_m::singleton!(: [u8; BUFFER_IN_BYTES] =
+        [0; BUFFER_IN_BYTES])
+    .unwrap();
     for (i, byte) in input.iter_mut().enumerate() {
         *byte = (i as u8).wrapping_mul(73).wrapping_add(19);
     }
     let soft = Aes256::new(&AES_KEY);
-    for size in SIZES {
-        for aad in [&AAD[..0], &AAD[..]] {
-            let plain = &input[..size];
-            let ct = &mut cipher[..size];
-            let work = &mut work[..size];
+    let (sizes_in_bytes, aads): (&[usize], &[&[u8]]) = if marginal::ENABLED {
+        (&marginal::LENGTHS_IN_BYTES, &[&[]])
+    } else {
+        (&SIZES_IN_BYTES, &[&[], &AAD])
+    };
+    for &size_in_bytes in sizes_in_bytes {
+        for &aad in aads {
+            let plain = &input[..size_in_bytes];
+            let ct = &mut cipher[..size_in_bytes];
+            let work = &mut work[..size_in_bytes];
             ct.copy_from_slice(plain);
             let mut reference = Encryptor::new(&soft, &IV);
             reference.update_aad(aad).unwrap();
@@ -113,28 +132,52 @@ fn matrix(aes: &Accelerator<'_>, timer: &mut Timer) -> Result<()> {
                 for dec in [false, true] {
                     let (source, expected): (&[u8], &[u8]) =
                         if dec { (ct, plain) } else { (plain, ct) };
-                    let mut windows = [0; 5];
-                    for (i, window) in windows.iter_mut().enumerate() {
-                        *window =
-                            ev::record(3 + i as u32, size, aad.len(), dec);
-                    }
+                    let record = |category| {
+                        ev::record(category, size_in_bytes, aad.len(), dec)
+                    };
+                    let init = (!marginal::ENABLED).then(|| record(3));
+                    let payload = record(4);
+                    let final_ = (!marginal::ENABLED).then(|| record(5));
+                    let loaded = record(6);
+                    let full = record(7);
                     aes.load(&AES_KEY)?;
                     for i in 0..ev::SAMPLES {
-                        let [init, payload, final_, loaded, full] =
-                            windows.map(|start| start + i);
-                        sample(timer, init, || aes.start(&IV, aad, dec))?;
-                        sample(timer, payload, || {
+                        if let Some(init) = init {
+                            sample(timer, init + i, || {
+                                aes.start(&IV, aad, dec)
+                            })?;
+                        } else {
+                            aes.start(&IV, aad, dec)?;
+                        }
+                        sample(timer, payload + i, || {
                             aes.payload(source, work, dec)
                         })?;
-                        let actual = sample(timer, final_, || {
-                            finish(aes, aad.len(), size, dec.then_some(&tag))
-                        })?;
+                        let final_op = || {
+                            finish(
+                                aes,
+                                aad.len(),
+                                size_in_bytes,
+                                dec.then_some(&tag),
+                            )
+                        };
+                        let actual = if let Some(final_) = final_ {
+                            sample(timer, final_ + i, final_op)?
+                        } else {
+                            final_op()?
+                        };
                         check_tag(&tag, &actual)?;
-                        verify(expected, work, final_)?;
+                        verify(expected, work, final_.unwrap_or(payload) + i)?;
+                        let loaded = loaded + i;
+                        let full = full + i;
                         let actual = sample(timer, loaded, || {
                             aes.start(&IV, aad, dec)?;
                             aes.payload(source, work, dec)?;
-                            finish(aes, aad.len(), size, dec.then_some(&tag))
+                            finish(
+                                aes,
+                                aad.len(),
+                                size_in_bytes,
+                                dec.then_some(&tag),
+                            )
                         })?;
                         check_tag(&tag, &actual)?;
                         verify(expected, work, loaded)?;
@@ -142,7 +185,12 @@ fn matrix(aes: &Accelerator<'_>, timer: &mut Timer) -> Result<()> {
                             aes.load(&AES_KEY)?;
                             aes.start(&IV, aad, dec)?;
                             aes.payload(source, work, dec)?;
-                            finish(aes, aad.len(), size, dec.then_some(&tag))
+                            finish(
+                                aes,
+                                aad.len(),
+                                size_in_bytes,
+                                dec.then_some(&tag),
+                            )
                         })?;
                         check_tag(&tag, &actual)?;
                         verify(expected, work, full)?;
