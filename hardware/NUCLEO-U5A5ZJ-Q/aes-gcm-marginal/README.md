@@ -104,7 +104,13 @@ clock checks. The original software ABI versions 1–3 and hardware
 versions 1–2 remain decodable. See [static verification](static-verification.md)
 for SRAM and Flash footprints.
 
-## Mac build, capture and analysis
+## Cache-enabled variant and Mac evidence
+
+See the [ICACHE experiment](icache.md) for both cache profiles' Mac workflow,
+persistent evidence directories, validated programming binaries, and paired
+analysis.
+
+## Build
 
 From the repository root, with the pinned Rust toolchain and Python 3.9
 or newer:
@@ -116,52 +122,11 @@ python3 aes-gcm-benchmark/build.py --marginal
 python3 fast-aes-gcm-benchmark/build.py --marginal
 ```
 
-Follow the [board programming and recovery guardrails](../FIRMWARE.md)
-and the appropriate benchmark's deployment procedure before any
-separately authorized board run. The commands below assume that approved
-firmware has finished executing undisturbed. They read only the result
-symbol through SWD Hot Plug. Keep one UUID per observed capture, with the
-board ID, reset action, terminal indication and SWD transcript. Run this
-block from `hardware/NUCLEO-U5A5ZJ-Q` once per capture. Set
-`impl=hardware` to capture the fast AES build.
-
-```sh
-impl=software
-case "$impl" in
-  software) suite=aes-gcm-benchmark; symbol=BENCH_RESULTS; bytes=15072 ;;
-  hardware) suite=fast-aes-gcm-benchmark; symbol=FAST_AES_RESULTS; bytes=10028 ;;
-esac
-artifacts="$suite/target/marginal"
-elf="$artifacts/thumbv8m.main-none-eabi/release/stm32u5-$suite"
-manifest="$artifacts/benchmark-build.json"
-capture_id=$(uuidgen)
-out=$(mktemp -d "${TMPDIR:-/tmp}/aes-gcm-marginal.XXXXXX")
-shasum -a 256 "$elf"
-read -r address size_hex < <(
-  arm-none-eabi-nm -S --defined-only "$elf" |
-    awk -v symbol="$symbol" '$4 ~ symbol {print $1, $2}'
-)
-# Check that the symbol matches the full evidence span for this ABI.
-if [ -n "$address" ] && [ "$((0x$size_hex))" -eq "$bytes" ]; then
-  STM32_Programmer_CLI -c port=SWD mode=HOTPLUG \
-    --upload "0x$address" "$bytes" "$out/raw.bin" 2>&1 | tee "$out/swd.log"
-  shasum -a 256 "$out/raw.bin"
-  python3 -B aes-gcm-marginal/analyze.py "$impl" "$out/raw.bin" "$manifest" \
-    "$elf" "$out/raw.csv" "$out/metrics.csv" --capture-id "$capture_id"
-fi
-printf '%s %s\n' "$capture_id" "$out"
-```
-
-Use the Mac installation's CubeProgrammer CLI path if needed. Compare the
-ELF digest with the manifest, and retain the ELF, manifest, raw capture,
-UUID and transcript together. The analysis command checks manifest/ELF
-linkage, decodes one capture and writes separate CSVs. Both files include
-build ID, capture UUID and capture SHA-256. The raw CSV includes the empty
-window, all nine samples in measurement order and minimum, median and
-maximum. Fast AES supplies one-based sample columns and hardware
-execution-sequence fields. The metrics CSV groups rows by implementation,
-direction, timing window and anchor payload length. The console prints
-the long-message metric for each direction and window.
+The build also produces a validated `firmware.bin` and a
+`firmware-image.json` report with the erase range, vector checks, and
+digests. Follow the [Mac evidence procedure](icache.md#mac-evidence-programming-and-capture)
+with `profile=marginal`. Use the exact original ELF and manifest for a
+historical capture.
 
 ## Interpretation
 

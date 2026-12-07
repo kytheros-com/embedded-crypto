@@ -3,7 +3,7 @@
 use core::{mem::size_of, ptr};
 
 use crate::{
-    marginal,
+    icache, marginal,
     platform::{Timer, TimingFailure},
 };
 
@@ -13,7 +13,14 @@ pub const RECORDS: usize = if marginal::ENABLED {
 } else {
     446
 };
-const VERSION: u32 = if marginal::ENABLED { 4 } else { 3 };
+const VERSION: u32 = if icache::ENABLED {
+    5
+} else if marginal::ENABLED {
+    4
+} else {
+    3
+};
+const CACHE_WORDS: usize = if icache::ENABLED { icache::WORDS } else { 0 };
 pub const MAGIC: u32 = u32::from_le_bytes(*b"GCB1");
 pub const DONE: u32 = u32::from_le_bytes(*b"DONE");
 pub const EXPECTED_CHECKS: u32 = 0xff;
@@ -129,11 +136,12 @@ pub struct Results {
     board: [u8; 40],
     build: [u8; 64],
     pub clock_after: [u32; crate::clock::WORDS],
+    cache: [u32; CACHE_WORDS],
     records: [Record; RECORDS],
     diagnostics: Diagnostics,
 }
 
-const HEADER_IN_BYTES: usize = 344;
+const HEADER_IN_BYTES: usize = 344 + 4 * CACHE_WORDS;
 const _: () =
     assert!(core::mem::offset_of!(Results, records) == HEADER_IN_BYTES);
 const _: () = assert!(size_of::<Record>() == 76);
@@ -165,6 +173,7 @@ static mut BENCH_RESULTS: Results = Results {
     board: [0; 40],
     build: [0; 64],
     clock_after: [0; crate::clock::WORDS],
+    cache: [0; CACHE_WORDS],
     records: [Record::EMPTY; RECORDS],
     diagnostics: Diagnostics {
         total: 0,
@@ -197,6 +206,10 @@ pub fn run(benchmark: impl FnOnce(&mut Results)) -> ! {
 }
 
 impl Results {
+    pub fn cache_evidence(&mut self, words: [u32; icache::WORDS]) {
+        self.cache.copy_from_slice(&words);
+    }
+
     pub fn measure(
         &mut self,
         record: &mut Record,

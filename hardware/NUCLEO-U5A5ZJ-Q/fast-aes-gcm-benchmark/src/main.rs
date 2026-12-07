@@ -17,6 +17,8 @@ mod platform;
 use stm32u5_fast_aes_gcm_benchmark::timing;
 mod vectors;
 
+#[path = "../../aes-gcm-marginal/icache.rs"]
+mod icache;
 #[path = "../../aes-gcm-marginal/matrix.rs"]
 mod marginal;
 
@@ -62,7 +64,7 @@ fn main() -> ! {
 
 fn run(p: &Peripherals, mut core: cortex_m::Peripherals) -> Result<(), u32> {
     let setup = clock::initialize(p);
-    let before = clock::snapshot(p);
+    let mut before = clock::snapshot(p);
     evidence::save(19, &before);
     if let Err(stage) = setup {
         evidence::save(38, &before);
@@ -75,14 +77,23 @@ fn run(p: &Peripherals, mut core: cortex_m::Peripherals) -> Result<(), u32> {
         };
         leds::terminal_systick(&mut core.SYST, hz);
     }
+    if icache::ENABLED {
+        let ready = icache::initialize(p);
+        before = clock::snapshot(p);
+        evidence::save(19, &before);
+        if !ready || !icache::clock_profile(&before) {
+            evidence::save(38, &before);
+            return Err(0x110);
+        }
+    }
     let result = (|| {
-        if !uncached(&before) {
+        if !icache::ENABLED && !uncached(&before) {
             return Err(4u32);
         }
         let mut timer = platform::Timer::start(core).ok_or(1u32)?;
         evidence::save(11, &platform::counter_config());
         let aes = accelerator::Accelerator(&p.AES, &p.RCC);
-        let result = workload::run(&aes, &mut timer);
+        let result = workload::run(&aes, &mut timer, p);
         aes.reset();
         p.RCC.ahb2enr1().modify(|_, w| w.aesen().clear_bit());
         result
@@ -90,7 +101,12 @@ fn run(p: &Peripherals, mut core: cortex_m::Peripherals) -> Result<(), u32> {
     let after = clock::snapshot(p);
     evidence::save(38, &after);
     result?;
-    if clock::unchanged(&before, &after) && uncached(&after) {
+    let cache_ok = if icache::ENABLED {
+        icache::clock_profile(&after)
+    } else {
+        uncached(&after)
+    };
+    if clock::unchanged(&before, &after) && cache_ok {
         Ok(())
     } else {
         Err(4)

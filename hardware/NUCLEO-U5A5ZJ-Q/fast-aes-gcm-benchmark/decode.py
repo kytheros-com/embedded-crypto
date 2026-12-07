@@ -33,6 +33,10 @@ FORMATS = {
     for version, header in ((1, LEGACY_HEADER), (2, HEADER))
 }
 FORMATS[3] = (HEADER, struct.Struct(f"<{HEADER + RECORD * len(MARGINAL_CASES)}I"))
+CACHE_HEADER = HEADER + SOFTWARE["CACHE"]["EXTENSION"].size // 4
+FORMATS[4] = (
+    CACHE_HEADER, struct.Struct(f"<{CACHE_HEADER + RECORD * len(MARGINAL_CASES)}I")
+)
 NAMES = ("empty", "setup_key", "ecb", "gcm_init_aad", "gcm_payload",
          "gcm_final", "gcm_loaded_key", "gcm_full")
 
@@ -84,14 +88,14 @@ def execution(values, version):
     raise ValueError("inconsistent retained sequence, state, or reset cause")
 
 
-def decode(data, build_id, capture_id):
+def decode(data, build_id, capture_id, include_configuration=False):
     if len(data) < 16:
         raise ValueError("truncated evidence header")
     _, version = struct.unpack_from("<2I", data)
     if version not in FORMATS:
         raise ValueError("unsupported evidence version")
     header, layout = FORMATS[version]
-    cases = MARGINAL_CASES if version == 3 else CASES
+    cases = MARGINAL_CASES if version in (3, 4) else CASES
     if len(data) != layout.size:
         raise ValueError(f"capture size must be {layout.size} bytes")
     values = layout.unpack(data)
@@ -121,11 +125,21 @@ def decode(data, build_id, capture_id):
                 or clock["nominal_hz"] != 152_000_000
                 or clock["dbg_idcode"] & 0xffff0fff != 0x30010481
                 or clock["cpuid"] != 0x410fd214
-                or clock["icache_cr"] & 1 or clock["flash_acr"] & 0x100):
+                or (version != 4 and clock["icache_cr"] & 1)
+                or clock["flash_acr"] & 0x100):
             raise ValueError("invalid 152 MHz clock evidence")
     if before["dbg_idcode"] != after["dbg_idcode"]:
         raise ValueError("changed device identity")
 
+    configuration = {}
+    if include_configuration or version == 4:
+        configuration = {
+            **before, **{f"after_{name}": v for name, v in after.items()},
+            "flash_optr": values[17],
+        }
+    if version == 4:
+        configuration.update(SOFTWARE["CACHE"]["cache_fields"](
+            data[HEADER * 4:header * 4], before, after))
     capture_sha = digest(data)
     rows = []
     for i, (category, size, aad, dec) in enumerate(cases):
@@ -141,7 +155,7 @@ def decode(data, build_id, capture_id):
             "capture_id": str(capture_id), "capture_sha256": capture_sha,
             "build_id": build_id, "reset_csr": f"{values[10]:08x}",
             "abi_version": version, "execution_sequence": sequence,
-            "counter_state": state,
+            "counter_state": state, **configuration,
             "operation": NAMES[category], "decrypt": dec,
             "payload_bytes": size, "aad_bytes": aad,
             "minimum": min(samples), "median": mid, "maximum": max(samples),

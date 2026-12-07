@@ -235,3 +235,6 @@ provides that basis.
 The optional [marginal timing configuration](../aes-gcm-marginal/README.md)
 measures contiguous, block-aligned workloads with zero AAD and exports
 SUPERCOP-style and per-interval costs from a separate evidence ABI.
+
+The [ICACHE variant](../aes-gcm-marginal/icache.md) adds a separate
+cache-enabled build, validated programming image, and capture comparison.
