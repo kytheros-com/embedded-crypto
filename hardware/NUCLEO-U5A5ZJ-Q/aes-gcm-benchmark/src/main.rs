@@ -11,6 +11,8 @@ mod results;
 mod timing;
 mod vectors;
 
+#[path = "../../aes-gcm-marginal/icache.rs"]
+mod icache;
 #[path = "../../aes-gcm-marginal/matrix.rs"]
 mod marginal;
 
@@ -41,6 +43,14 @@ fn main() -> ! {
             results.status = stage as u32;
             return;
         }
+        if icache::ENABLED {
+            let ready = icache::initialize(&p);
+            results.clock = clock::snapshot(&p);
+            if !ready || !icache::clock_profile(&results.clock) {
+                results.status = 0x110;
+                return;
+            }
+        }
         let core = cortex_m::Peripherals::take().unwrap();
         let timer = platform::Timer::start(core);
         results.counter = platform::counter_config();
@@ -53,9 +63,27 @@ fn main() -> ! {
             results.status = 2;
             return;
         }
+        let monitor = if icache::ENABLED {
+            let Some(before) = icache::start(&p) else {
+                results.status = 0x111;
+                return;
+            };
+            Some(before)
+        } else {
+            None
+        };
         cases::run(results, &mut timer, message, ciphertext, quarantine);
+        if let Some(before) = monitor {
+            let (words, ok) = icache::stop(&p, before);
+            results.cache_evidence(words);
+            if !ok {
+                results.status |= 8;
+            }
+        }
         results.clock_after = clock::snapshot(&p);
-        if !clock::unchanged(&results.clock, &results.clock_after) {
+        if !clock::unchanged(&results.clock, &results.clock_after)
+            || (icache::ENABLED && !icache::clock_profile(&results.clock_after))
+        {
             results.status |= 8;
         }
     })

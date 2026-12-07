@@ -7,6 +7,11 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "aes-gcm-marginal"))
+from firmware import emit_firmware
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
@@ -21,16 +26,22 @@ def sha(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--marginal", action="store_true")
+    parser.add_argument("--icache", action="store_true")
     args = parser.parse_args()
+    if args.icache and not args.marginal:
+        parser.error("--icache requires --marginal")
     os.chdir(HERE)
     target_dir = "target/marginal" if args.marginal else "target"
+    if args.icache:
+        target_dir = "target/marginal-icache"
     aes = ROOT / "crates/cryptographic_primitives/kytheros_aes"
     inputs = [
         ROOT / "Cargo.toml", ROOT / "rust-toolchain.toml",
         HERE.parent / ".cargo/config.toml",
         *(HERE / p for p in ("Cargo.toml", "Cargo.lock", "memory.x",
                              "build.rs", "build.py", "retained.x")),
-        HERE.parent / "aes-gcm-marginal/matrix.rs",
+        *(HERE.parent / "aes-gcm-marginal" / name for name in
+          ("matrix.rs", "icache.rs", "firmware.py")),
         aes / "Cargo.toml", *aes.joinpath("src").rglob("*.rs"),
         *HERE.joinpath("src").rglob("*.rs"),
         *(HERE.parent / "aes-gcm-benchmark/src" / name for name in
@@ -39,7 +50,7 @@ def main():
     command = ["cargo", "+1.98.1", "build", "--release", "--locked",
                "--target", TARGET, "--target-dir", target_dir]
     if args.marginal:
-        command.extend(["--features", "marginal"])
+        command.extend(["--features", "marginal,icache" if args.icache else "marginal"])
     elf = HERE / target_dir / TARGET / "release" / ELF.name
     compiler = subprocess.check_output(
         ["rustc", "+1.98.1", "-vV"], text=True
@@ -59,7 +70,9 @@ def main():
             raise SystemExit(f"unset build override {key}")
     subprocess.run(command, env=dict(env, BENCH_BUILD_ID=build_id), check=True)
     manifest.update(build_id=build_id, elf_sha256=sha(elf))
-    metadata = HERE / target_dir / "benchmark-build.json"
+    artifacts = HERE / target_dir
+    emit_firmware(elf, artifacts, hardware="fast-aes" in ELF.name)
+    metadata = artifacts / "benchmark-build.json"
     metadata.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
     print(elf)
     print(manifest["elf_sha256"])

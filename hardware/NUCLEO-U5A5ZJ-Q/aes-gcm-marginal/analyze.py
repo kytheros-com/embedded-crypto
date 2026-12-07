@@ -30,6 +30,7 @@ class Run:
     capture_id: str
     capture_sha256: str
     build_id: str
+    cache_configuration: str = "icache_disabled"
 
 
 @dataclass(frozen=True)
@@ -45,38 +46,64 @@ def decode_capture(implementation, data, build_id, capture_id):
     """Adapt the validated experiment ABI to analysis descriptors."""
     if implementation == "software":
         rows = SOFTWARE["decode"](data, build_id)
-        if rows[0]["results_version"] != 4:
-            raise ValueError("expected software marginal ABI v4")
+        if rows[0]["results_version"] not in (4, 5):
+            raise ValueError("expected software marginal ABI v4 or v5")
         categories = (10, 11, 14, 15, 16, 17)
         mapping = {
             SOFTWARE["NAMES"][category]: (DIRECTIONS[i % 2], WINDOWS[i // 2])
             for i, category in enumerate(categories)
         }
     elif implementation == "hardware":
-        rows = HARDWARE["decode"](data, build_id, capture_id)
-        if rows[0]["abi_version"] != 3:
-            raise ValueError("expected hardware marginal ABI v3")
+        rows = HARDWARE["decode"](data, build_id, capture_id, include_configuration=True)
+        if rows[0]["abi_version"] not in (3, 4):
+            raise ValueError("expected hardware marginal ABI v3 or v4")
         mapping = {HARDWARE["NAMES"][category]: window
                    for category, window in zip((4, 6, 7), WINDOWS)}
     else:
         raise ValueError("unknown implementation")
 
     run = Run(implementation, str(capture_id), rows[0]["capture_sha256"],
-              build_id)
+              build_id, rows[0].get("cache_configuration", "icache_disabled"))
     measurements = []
-    for row in rows[1:]:
+    for i, row in enumerate(rows):
+        raw = (tuple(map(int, row["raw_samples"].split()))
+               if implementation == "software" else
+               tuple(row[f"cycles_{j}"] for j in range(1, 10)))
+        row.update(capture_id=run.capture_id,
+                   cache_configuration=run.cache_configuration,
+                   flash_prefetch_enabled=bool(row["flash_acr"] & 0x100),
+                   nominal_ahb_hz=row["nominal_hz"],
+                   **sample_summary(raw))
+        if i == 0:  # The empty timing-window record has no GCM descriptor.
+            continue
         if implementation == "software":
             direction, window = mapping[row["category"]]
-            raw = tuple(map(int, row["raw_samples"].split()))
         else:
             direction = DIRECTIONS[row["decrypt"]]
             window = mapping[row["operation"]]
-            raw = tuple(row[f"cycles_{i}"] for i in range(1, 10))
         measurements.append(Measurement(run, direction, window,
                                         row["payload_bytes"], raw))
-    if implementation == "software":
-        rows = [{"capture_id": run.capture_id, **row} for row in rows]
     return run, rows, measurements
+
+
+def sample_summary(raw):
+    return {
+        "first": raw[0], "subsequent_min": min(raw[1:]),
+        "subsequent_median": median(raw[1:]), "subsequent_max": max(raw[1:]),
+    }
+
+
+def load_capture(implementation, capture, manifest_path, elf, capture_id):
+    manifest = json.loads(manifest_path.read_text())
+    build_id = HARDWARE["build_identity"](manifest, elf.read_bytes())
+    run, rows, measurements = decode_capture(
+        implementation, capture.read_bytes(), build_id, capture_id)
+    command = manifest["command"]
+    features = ("marginal,icache" if run.cache_configuration == "icache_two_way"
+                else "marginal")
+    if not isinstance(command, list) or command[-2:] != ["--features", features]:
+        raise ValueError("manifest features disagree with evidence ABI")
+    return run, rows, measurements, manifest
 
 
 def derive(run, measurements):
@@ -93,7 +120,7 @@ def derive(run, measurements):
         if len(raw) != 9 or not all(type(x) is int and 0 < x < 1 << 24
                                     for x in raw):
             raise ValueError(f"invalid samples for {key}")
-        ranked[key] = min(raw), median(raw), max(raw)
+        ranked[key] = (min(raw), median(raw), max(raw), *sample_summary(raw).values())
     if ranked.keys() != expected:
         raise ValueError(f"missing measurements: {sorted(expected - ranked.keys())}")
 
@@ -111,7 +138,7 @@ def derive(run, measurements):
 
 
 def metric_row(run, direction, window, timings, name, lower, upper):
-    lo = timings[lower] if lower is not None else (None, None, None)
+    lo = timings[lower] if lower is not None else (None,) * 7
     hi = timings[upper]
     width = upper if lower is None else upper - lower
     delta = hi[1] if lower is None else hi[1] - lo[1]
@@ -123,8 +150,11 @@ def metric_row(run, direction, window, timings, name, lower, upper):
         "metric": name, "payload_bytes": upper if lower is None else lower,
         "lower_payload_bytes": lower, "upper_payload_bytes": upper,
         "interval_bytes": width,
-        "lower_min": lo[0], "lower_median": lo[1], "lower_max": lo[2],
-        "upper_min": hi[0], "upper_median": hi[1], "upper_max": hi[2],
+        **{f"{endpoint}_{label}": value
+           for endpoint, stats in (("lower", lo), ("upper", hi))
+           for label, value in zip(("min", "median", "max", "first",
+                                    "subsequent_min", "subsequent_median",
+                                    "subsequent_max"), stats)},
         "delta_cycles": delta if width else None, "cycles_per_byte": cost,
         "positive_throughput_eligible": "" if cost is None else cost > 0,
         "excess_cycles_per_block": BLOCK_BYTES * cost - ST_BLOCK_CYCLES
@@ -154,10 +184,8 @@ def main():
     parser.add_argument("--capture-id", type=uuid.UUID, required=True)
     args = parser.parse_args()
     try:
-        build_id = HARDWARE["build_identity"](
-            json.loads(args.manifest.read_text()), args.elf.read_bytes())
-        run, raw, measurements = decode_capture(
-            args.implementation, args.capture.read_bytes(), build_id,
+        run, raw, measurements, _ = load_capture(
+            args.implementation, args.capture, args.manifest, args.elf,
             args.capture_id)
         metrics = derive(run, measurements)
         if (args.raw_csv.resolve() == args.metrics_csv.resolve()

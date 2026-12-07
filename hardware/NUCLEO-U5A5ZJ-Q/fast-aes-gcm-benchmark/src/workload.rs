@@ -4,7 +4,7 @@ use kytheros_aes::{Aes256, gcm::Encryptor};
 
 use crate::{
     accelerator::{Accelerator, Failure, Result, matches_tag},
-    empty, evidence as ev, marginal,
+    empty, evidence as ev, icache, marginal,
     platform::Timer,
     vectors::*,
 };
@@ -70,16 +70,29 @@ fn sample<T>(
 pub fn run(
     aes: &Accelerator<'_>,
     timer: &mut Timer,
+    p: &stm32u5::stm32u5a5::Peripherals,
 ) -> core::result::Result<(), u32> {
     if let Err(Failure(stage, sr, isr)) = correctness(aes) {
         ev::save(13, &[stage, sr, isr]);
         return Err(2);
     }
-    if let Err(Failure(stage, sr, isr)) = matrix(aes, timer) {
+    let monitor = if icache::ENABLED {
+        Some(icache::start(p).ok_or(0x111u32)?)
+    } else {
+        None
+    };
+    let result = matrix(aes, timer);
+    let mut valid = true;
+    if let Some(before) = monitor {
+        let (words, ok) = icache::stop(p, before);
+        ev::cache_evidence(&words);
+        valid = ok;
+    }
+    if let Err(Failure(stage, sr, isr)) = result {
         ev::save(13, &[stage, sr, isr]);
         return Err(3);
     }
-    Ok(())
+    valid.then_some(()).ok_or(4)
 }
 
 fn matrix(aes: &Accelerator<'_>, timer: &mut Timer) -> Result<()> {

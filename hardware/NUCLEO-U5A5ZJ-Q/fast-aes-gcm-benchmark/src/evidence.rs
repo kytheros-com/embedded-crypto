@@ -2,14 +2,25 @@
 
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
-pub const HEADER: usize = 76;
+const BASE_HEADER: usize = 76;
+pub const HEADER: usize = if crate::icache::ENABLED {
+    BASE_HEADER + crate::icache::WORDS
+} else {
+    BASE_HEADER
+};
 pub const STRIDE: usize = 13;
 pub const COUNT: usize = if crate::marginal::ENABLED {
     crate::marginal::RECORDS
 } else {
     203
 };
-const VERSION: u32 = if crate::marginal::ENABLED { 3 } else { 2 };
+const VERSION: u32 = if crate::icache::ENABLED {
+    4
+} else if crate::marginal::ENABLED {
+    3
+} else {
+    2
+};
 pub const SAMPLES: usize = 9;
 
 static FAST_AES_RESULTS: [AtomicU32; HEADER + STRIDE * COUNT] =
@@ -66,6 +77,10 @@ pub fn execution(sequence: u64, state: u32) {
             sequence,
         ),
     );
+}
+
+pub fn cache_evidence(words: &[u32; crate::icache::WORDS]) {
+    save(BASE_HEADER, words);
 }
 
 pub fn complete(status: u32) {

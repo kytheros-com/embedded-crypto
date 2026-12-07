@@ -52,6 +52,10 @@ def matrix():
                     yield category, length, aad, update, 1
 
 
+CACHE = runpy.run_path(str(
+    Path(__file__).resolve().parents[1] / "aes-gcm-marginal/cache_evidence.py"
+))
+HEADER_V5 = struct.Struct(HEADER_V2.format + "16I")
 CASES = tuple(matrix())
 MARGINAL_CASES = runpy.run_path(str(
     Path(__file__).resolve().parents[1] / "aes-gcm-marginal/matrix.py"
@@ -146,8 +150,9 @@ def decode(data, build_id, use_nominal=False):
     if len(data) < 16:
         raise ValueError("capture has too few bytes")
     magic, version, header_size, record_size = struct.unpack_from("<4I", data)
-    layout = {1: HEADER, 2: HEADER_V2, 3: HEADER_V2, 4: HEADER_V2}.get(version)
-    cases = MARGINAL_CASES if version == 4 else CASES
+    layout = {1: HEADER, 2: HEADER_V2, 3: HEADER_V2, 4: HEADER_V2,
+              5: HEADER_V5}.get(version)
+    cases = MARGINAL_CASES if version in (4, 5) else CASES
     if (magic != MAGIC or layout is None or header_size != layout.size
             or record_size != RECORD.size):
         raise ValueError("unexpected magic, version or dimensions")
@@ -171,6 +176,8 @@ def decode(data, build_id, use_nominal=False):
         evidence = " ".join(f"{name}={clock[name]:#010x}" for name in names)
         raise ValueError(f"clock initialization failed ({status:#x}, "
                          f"{CLOCK_FAILURES[status]}): {evidence}")
+    if version == 5 and status in (0x110, 0x111):
+        raise ValueError(f"ICACHE initialization/monitor start failed ({status:#x})")
     record_failure = version >= 3 and status == 4
     if (status and not record_failure) or checks != 0xff or count != len(cases):
         raise ValueError(f"invalid run: status={status:#x} checks={checks:#x} "
@@ -192,6 +199,8 @@ def decode(data, build_id, use_nominal=False):
         for snapshot in (clock, after)
     ):
         raise ValueError("unexpected cache state")
+    cache = CACHE["cache_fields"](data[HEADER_V2.size:layout.size], clock, after) \
+        if version == 5 else {}
     if (clock["primask"] != 1 or not clock["demcr"] & (1 << 24)
             or clock["dwt_ctrl"] & ((1 << 25) | 1) != 1):
         raise ValueError("unexpected interrupt mask or DWT controls")
@@ -259,6 +268,7 @@ def decode(data, build_id, use_nominal=False):
             "correctness_bits": f"{checks:#x}", "record_flags": flags,
             "aes_source": source, "board_source": board, "build_id": build,
             "capture_sha256": digest, "results_version": version, **clock,
+            **cache,
             **{f"after_{name}": value for name, value in after.items()},
         })
     if version >= 3:

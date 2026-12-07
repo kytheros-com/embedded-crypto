@@ -47,3 +47,62 @@ for suite in aes-gcm-benchmark fast-aes-gcm-benchmark; do
 done
 (cd aes-gcm-marginal && python3 -B -m unittest)
 ```
+
+## ICACHE extension
+
+These checks used the pinned Rust 1.98.1 release profile and GNU Arm
+binutils. The default and disabled images were rebuilt alongside the
+enabled images. For the layout comparison, the reviewed
+`495c85549873d9a9e2b9a917beac07e16fd39d5d` marginal images were also
+built from a separate clean source export.
+
+| Current image | Flash extent | Padded binary | Static SRAM including journal | Evidence symbol address and bytes | Flash pages |
+| --- | ---: | ---: | ---: | --- | --- |
+| Software default | 34,608 | 34,608 | 83,920 | `BENCH_RESULTS` `0x20000000`, 34,756 | 0–4 |
+| Software marginal, disabled | 25,896 | 25,904 | 64,236 | `BENCH_RESULTS` `0x20000000`, 15,072 | 0–3 |
+| Software marginal, two-way | 25,740 | 25,744 | 64,300 | `BENCH_RESULTS` `0x20000000`, 15,136 | 0–3 |
+| Fast AES default | 25,788 | 25,792 | 60,092 | `FAST_AES_RESULTS` `0x2000c00c`, 10,860 | 0–3 |
+| Fast AES marginal, disabled | 24,520 | 24,528 | 59,260 | `FAST_AES_RESULTS` `0x2000c00c`, 10,028 | 0–2 |
+| Fast AES marginal, two-way | 25,340 | 25,344 | 59,324 | `FAST_AES_RESULTS` `0x2000c00c`, 10,092 | 0–3 |
+
+Every inspected image had three nonempty file-backed Flash sections
+and no initialized SRAM data. The reset vector was `0x08000259`.
+Initial MSP was `0x200c0000` for software and `0x200bffc0` for fast
+AES. The fast AES 64-byte journal remained in its own zero-file-size
+load segment. The new software header is 408 bytes and moves the
+diagnostic trailer to byte 14,620. The new fast AES header is 368 bytes.
+Both keep their 187-record capacities and original record strides.
+
+The disassembly comparison accounts for address relocation. In both
+pairs, the DWT timing entry retained the same instructions around the
+indirect callback, including DSB/ISB, the two reads, and guard handling.
+The inspected software payload and complete-operation callback bodies,
+quarantine helper, and AES paired-block routine had the same
+instruction sequences apart from address relocations. Their addresses
+and alignment changed. For example, the timer moved from
+`0x08003d32` to `0x08002064` and paired AES moved from
+`0x080041b6` to `0x08003cfe`.
+
+Fast AES load, init, payload and finish retained the same inspected
+transfer sequences, with the payload routine moving from `0x08003210`
+to `0x08003548` and the timer from `0x080033d0` to `0x08003708`.
+In the two complete-operation callbacks, the immediate selecting the
+Flash-resident key changed with relocation. Inspection confirmed the
+per-block writes, polling, reads, acknowledgement and error checks.
+The different placement and linker/LTO decisions can influence cache
+sets and fetch behavior. The static comparison establishes timing
+boundaries for the inspected paths, with physical timings still pending.
+
+Executed verification included workspace format, check, strict Clippy,
+114 all-target tests, 17 doctests, strict Rustdoc link checking,
+`thumbv6m-none-eabi` checking, and the Rust source line-length check.
+Both standalone crates passed formatting and strict target Clippy for
+all three feature selections, and all six release images built.
+Three timing tests, one matrix test and eight fast AES host library
+tests passed. Across the AES, SHA and campaign suites, 74 Python unit
+tests passed. Synthetic CLI checks produced 187 raw and 402 derived
+rows per capture, compared enabled evidence against both current and
+reviewed disabled builds, and rejected a reused capture UUID and a
+tampered padded binary. All six linked artifact reports passed
+`firmware.py --check`. The board, SWD, programming, physical timing,
+and physical monitor evidence were outside this verification.
