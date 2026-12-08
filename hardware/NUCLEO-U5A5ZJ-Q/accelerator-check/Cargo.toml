@@ -1,0 +1,24 @@
+[package]
+name = "stm32u5a5-accelerator-check"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98.1"
+license = "Apache-2.0"
+publish = false
+
+[workspace]
+
+[dependencies]
+cortex-m = { version = "=0.7.10", features = ["critical-section-single-core"] }
+cortex-m-rt = { version = "=0.7.7", features = ["set-vtor"] }
+stm32u5 = { version = "=0.16.0", default-features = false, features = ["critical-section", "rt", "stm32u5a5"] }
+kytheros_stm32u5 = { path = "../../../crates/platform/stm32u5" }
+kytheros_aes = { path = "../../../crates/cryptographic_primitives/kytheros_aes" }
+kytheros_sha2 = { path = "../../../crates/cryptographic_primitives/kytheros_sha2" }
+
+[profile.release]
+opt-level = 3
+codegen-units = 1
+lto = "fat"
+panic = "abort"
+debug = 1
