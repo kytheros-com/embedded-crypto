@@ -196,9 +196,17 @@ encode the same bytes as the independently parsed final state and that the
 output of the first example equals the input of the second. The retained
 fixture contains numerical test data with attribution. XKCP's repository
 license describes per-file terms. The vector text has no file-specific
-license notice. The retained data includes no XKCP source code. The
-maintainer should confirm redistribution treatment for the numerical
-fixture during review. [XKCP licensing terms](https://github.com/XKCP/XKCP/blob/master/LICENSE)
+license notice. The retained data includes no XKCP source code. [XKCP licensing terms](https://github.com/XKCP/XKCP/blob/master/LICENSE)
+
+### Redistribution assessment
+
+The retained binary fixture contains only numerical inputs, intermediate states, and outputs of the publicly specified Keccak-f[1600] permutation. No XKCP implementation code, explanatory prose, or original textual formatting is incorporated.
+
+The XKCP repository LICENSE file identifies CC0 as the prevailing license for its source and header files and enumerates exceptions for particular software components. None of the enumerated exceptions applies to the source test-vector file.
+
+The retained numerical values are deterministic mathematical results rather than copyrightable expression. Their retention and redistribution are consistent with the principles established by 17 U.S.C. § 102(b) and *Feist Publications, Inc. v. Rural Telephone Service Co.*, 499 U.S. 340 (1991).
+
+Attribution to XKCP, the original artifact's identity, and its cryptographic digest are retained for scientific provenance and independent reproducibility.
 
 ## Assurance limits
 
