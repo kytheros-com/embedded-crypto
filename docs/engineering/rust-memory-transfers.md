@@ -16,9 +16,9 @@ The NUCLEO-U5A5ZJ-Q (revision X) operated at nominal 152 MHz, with a 1:1 CPU/AHB
 | Original, two-way ICACHE enabled | 313 | 311 |
 | Fixed-block restructuring, two-way ICACHE enabled | 142 | 142 |
 
-The last configuration achieved 8.875 cycles/byte in all three marginal timing windows, corresponding to 137.01 Mbit/s at nominal 152 MHz. The 160 MHz value of 144.23 Mbit/s is a projection, not a measurement. ST's 75-cycle payload processing reference (RM0456 Rev. 7, §49.6, Table 476) is not an end-to-end throughput guarantee. Differences in linker placement and untimed preflight also limit strict causal attribution.
+The board operator reported that the last configuration achieved 8.875 cycles/byte in all three marginal timing windows, corresponding to 137.01 Mbit/s at nominal 152 MHz. The 160 MHz value of 144.23 Mbit/s is a projection, not a measurement. ST's 75-cycle payload processing reference (RM0456 Rev. 7, §49.6, Table 476) is not an end-to-end throughput guarantee. Differences in linker placement and untimed preflight also limit strict causal attribution.
 
-The original linked loop invoked a generic memory-copy routine twice per complete 16-byte block, zeroed an input temporary, and staged output in stack memory. The optimized loop had no copy or clear calls, temporary-buffer initialization, or per-block spills/reloads. It used direct word loads and stores and eight REV instructions while preserving peripheral transfer order and error checks. The successful continuing iteration comprised 51 Thumb instructions with one poll, plus nine per additional poll; instruction counts are not cycle counts. The outlined full-block helper saved 36 bytes of registers, compared with the original payload routine's 128-byte frame, excluding nested copy calls.
+In the linked Cortex-M33 images for this compiler, target and memory profile, the original loop invoked a generic memory-copy routine twice per complete 16-byte block, zeroed an input temporary, and staged output in stack memory. The optimized loop had no copy or clear calls, temporary-buffer initialization, or per-block spills/reloads. It used direct word loads and stores and eight REV instructions while preserving peripheral transfer order and error checks. The successful continuing iteration comprised 51 Thumb instructions with one poll, plus nine per additional poll; instruction counts are not cycle counts. The outlined full-block helper saved 36 bytes of registers, compared with the original payload routine's 128-byte frame, excluding nested copy calls.
 
 ## Recommended practices
 
@@ -28,7 +28,7 @@ Use fixed-size references and arrays for naturally fixed-dimensional objects: AE
 
 ### 2. Separate full-block and residual processing
 
-After validating compatible lengths, partition slices with `as_chunks::<N>()` and `as_chunks_mut::<N>()`. Keep padding, truncation, and partial-block decisions outside the regular loop where semantics permit. Equal-length validation must precede paired traversal; never silently truncate an operation using `zip`. Test empty, partial, exact-block, multi-block, and maximum-size cases.
+After validating compatible lengths, partition slices with `as_chunks::<N>()` and `as_chunks_mut::<N>()`. Keep padding, truncation, and partial-block decisions outside the regular loop where semantics permit. Validate the required lengths before paired traversal. Once equal lengths are established, `zip` is appropriate. Test empty, partial, exact-block, multi-block, and maximum-size cases.
 
 ### 3. Express conversion directly
 
@@ -47,7 +47,7 @@ fn output_words(block: &mut [u8; 16], words: [u32; 4]) {
 }
 ```
 
-Avoid staging memory solely for conversion when direct conversion suffices. Do not assume that fixed-size copies always inline or that every slice copy is inefficient. Inspect the executable. Retain any staging required for authentication, isolation, integrity verification, fault recovery, or output inhibition.
+Avoid staging memory solely for conversion when direct conversion suffices. Do not assume that fixed-size copies always inline or that every slice copy is inefficient. Inspect the executable. Retain any staging required for authentication, isolation, integrity verification, fault recovery, output inhibition, or zeroization.
 
 ### 4. Treat alignment independently from size
 
@@ -82,4 +82,4 @@ Inspect hot paths for unexpected memcpy/memclr calls, temporary storage, spills,
 - Build ID: `f9e763c566fe632e659c2cf3ec4696a385302d3569471cdf3f7eeb670ad80ac4`.
 - Operator-reported ELF SHA-256: `7199fa03c5067b008b2f0ab584beb01e6e1c059b093eaed59a27e8a24721837b`.
 
-Keep original capture artifacts and exact source revisions available through durable archives. The numerical evidence above describes benchmark executables, not an independently measured integrated module. Further optimization is deferred pending a demonstrated need.
+Preserve the exact historical source revisions and capture provenance. The original binary evidence was not independently replayed for this consolidation. The numerical evidence above describes benchmark executables, not an independently measured integrated module. Further optimization is deferred pending a demonstrated need.
