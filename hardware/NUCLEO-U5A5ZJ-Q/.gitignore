@@ -1,2 +1,7 @@
 /target/
 /Manuals/
+
+# Local outputs from archived primitive benchmarks.
+/*-benchmark/target/
+/*-benchmark/benchmark.map
+/*-benchmark/__pycache__/
