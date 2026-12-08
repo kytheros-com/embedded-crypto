@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/cryptographic_primitives/kytheros_aes",
     "crates/cryptographic_primitives/kytheros_sha2",
+    "crates/cryptographic_primitives/kytheros_sha3",
     "crates/platform/stm32u5",
 ]
 

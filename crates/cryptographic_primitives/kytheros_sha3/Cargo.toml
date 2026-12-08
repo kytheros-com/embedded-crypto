@@ -1,0 +1,12 @@
+[package]
+name = "kytheros_sha3"
+description = "Portable Keccak-f[1600] permutation for embedded systems"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
