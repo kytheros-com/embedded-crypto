@@ -1,12 +1,26 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-//! Portable `Keccak-f[1600]` as defined by FIPS 202 §§3.1–3.4.
+//! Portable Keccak-f and the six FIPS 202 SHA-3 and SHAKE functions.
 //!
-//! This crate provides the in-place 24-round permutation. The caller supplies
-//! internal working storage. MCL state ownership and PIL isolation and
-//! zeroization remain integration responsibilities. See the crate README
-//! for the functional evidence and its assurance limits.
+//! [`BitSpan`] and [`BitSpanMut`] traverse bytes **LSb-first**, unlike the
+//! MSb-first SHA-2 spans. The contexts own one permutation state and a
+//! rate-relative cursor. SHAKE also tracks the absorb/squeeze phase.
+//! Callers supply authorized internal working storage. MCL state ownership
+//! and PIL isolation and erasure remain integration responsibilities.
+
+#[cfg(all(test, not(target_os = "none")))]
+extern crate std;
+
+mod bit_span;
+pub mod sha3;
+pub mod shake;
+mod sponge;
+
+pub use bit_span::{BitSpan, BitSpanError, BitSpanMut};
+pub use sha3::Sha3_512Context;
+pub use sha3::{Sha3_224Context, Sha3_256Context, Sha3_384Context};
+pub use shake::{Shake128Context, Shake256Context, ShakeError};
 
 /// The 1600-bit state in canonical lane order, `x + 5*y`.
 ///
@@ -144,3 +158,6 @@ fn iota(state: &mut State, round_constant: u64) {
 
 #[cfg(all(test, not(target_os = "none")))]
 mod tests;
+
+#[cfg(all(test, not(target_os = "none")))]
+mod known_answers;

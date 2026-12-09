@@ -1,6 +1,6 @@
 [package]
 name = "kytheros_sha3"
-description = "Portable Keccak-f[1600] permutation for embedded systems"
+description = "Portable SHA-3 and SHAKE for embedded systems"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
