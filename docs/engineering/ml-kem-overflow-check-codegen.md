@@ -4,6 +4,12 @@ Draft engineering record for branch `primitive/ml-kem`. This investigation
 reproduces the [phase 1 field-arithmetic record](ml-kem-field-arithmetic.md)
 using the same [array probes](../../crates/cryptographic_primitives/kytheros_mlkem/dev/probe.rs).
 
+**Historical baseline.** The production source examined here predates
+adoption of the folded canonical normalizer. Use revision
+`742e344106bfa5bae2c876bf01132aa7c7df3f63` for the historical
+builds. The [adoption record](ml-kem-field-arithmetic.md#canonical-normalization-refinement)
+documents the selected expression and subsequent comparison.
+
 ## Result
 
 All reported loop counts reproduced. The checked build retains arithmetic

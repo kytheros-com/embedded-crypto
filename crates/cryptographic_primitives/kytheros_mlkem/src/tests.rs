@@ -87,11 +87,14 @@ fn exhaustive_unary() {
             assert_eq!(oracle::inverse(0, Q), None);
         }
     }
+    // Covers both endpoints and the neighbors of every quotient change.
     for value in -4993..=6657 {
-        assert_eq!(
-            i64::from(field::normalize_canonical(value)),
-            oracle::canonical(value.into())
-        );
+        let actual = i64::from(field::normalize_canonical(value));
+        let shifted = (i32::from(value) - 1664) as i16;
+        let original = i64::from(field::center_i16(shifted)) + 1664;
+        assert_eq!(actual, oracle::canonical(value.into()), "input {value}");
+        assert_eq!(actual, original, "input {value}");
+        assert!((0..Q).contains(&actual), "input {value}");
     }
     for value in -3329..=3328 {
         assert_eq!(

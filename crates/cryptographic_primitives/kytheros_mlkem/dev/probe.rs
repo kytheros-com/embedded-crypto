@@ -134,3 +134,21 @@ pub fn sum_two_products(left: &AlignedPair, right: &AlignedPair) -> i32 {
 }
 
 scalar_probe!(mask_correct, comparison::mask_correct, (value: i32), u16);
+
+scalar_probe!(
+    normalize_canonical, field::normalize_canonical, (value: i16), u16
+);
+
+#[inline(never)]
+pub fn normalize_canonical_array(input: &[i16; 256], output: &mut [u16; 256]) {
+    for (&input, output) in input.iter().zip(output) {
+        *output = field::normalize_canonical(input);
+    }
+}
+
+#[inline(never)]
+pub fn negate_array(input: &[u16; 256], output: &mut [u16; 256]) {
+    for (&input, output) in input.iter().zip(output) {
+        *output = field::negate(input);
+    }
+}

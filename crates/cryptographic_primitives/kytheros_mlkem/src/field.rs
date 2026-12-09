@@ -15,12 +15,14 @@ const RADIX_SQUARED_RESIDUE: i32 = ((MONTGOMERY_RADIX as i64
     * MONTGOMERY_RADIX as i64)
     % MODULUS as i64) as i32;
 
-/// Normalize x in [-4993, 6657] to C at the same scale. Subtracting 1664
-/// lets centered normalization find the representative before rebiasing.
-/// The shifted input in [-6657, 4993] fits i16.
+/// Normalize x in [-4993, 6657] to C at the same scale.
+/// The bias puts the quotient input in [-6657, 4993]. It cancels
+/// with the rebias in the result, leaving x minus the quotient times q.
+/// The exact result in [0, 3328] fits u16.
 pub(super) fn normalize_canonical(value: i16) -> u16 {
-    let shifted = (i32::from(value) - CENTER) as i16;
-    (i32::from(center_i16(shifted)) + CENTER) as u16
+    let value = i32::from(value);
+    let quotient = centered_quotient(value - CENTER);
+    (value - quotient * MODULUS) as u16
 }
 
 /// C to S at the same scale. The canonical input fits i16.
@@ -70,8 +72,13 @@ pub(super) fn negate_centered(value: i16) -> i16 {
 /// The quotient has magnitude at most 10 and the result fits i16.
 pub(super) fn center_i16(value: i16) -> i16 {
     let value = i32::from(value);
-    let quotient = (20_159 * value + (1 << 25)) >> 26;
+    let quotient = centered_quotient(value);
     (value - quotient * MODULUS) as i16
+}
+
+/// Nearest integer to value/q for an i32 in the i16 interval.
+fn centered_quotient(value: i32) -> i32 {
+    (20_159 * value + (1 << 25)) >> 26
 }
 
 /// Any u32 to C, congruent to the input at its original scale.

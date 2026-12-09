@@ -83,12 +83,12 @@ before use.
 | `add_centered`, `subtract_centered` | S with S to S | `[-3328, 3328]` |
 | `negate_centered` | S to S | `[-1664, 1664]` directly |
 
-For canonical normalization the internal contract is
-`x in [-4993, 6657]`. The algorithm centers `x - 1664`
-(which fits in `i16`), then adds 1664. This maps the centered interval
-onto `[0, 3328]` with unchanged congruence. The original mask
-`q & $x >> 31$` produced a secret-conditioned instruction in the probe
-and remains a development comparison.
+Canonical normalization accepts `[-4993, 6657]` and returns
+`[0, 3328]` at the input scale. The original construction centered
+`x - 1664` and added 1664 to the result. The adopted construction
+uses the bias for the quotient and subtracts the quotient times the
+modulus directly from `x`. The proof and comparative evidence follow
+below. The earlier sign mask remains a development comparison.
 
 ### Centered Barrett
 
@@ -103,6 +103,78 @@ is at least (1/(2q)). Thus (k) is the exact nearest
 integer, and $x-kq\in[-1664,1664]$. The numerator has magnitude
 at most 694,124,544, $|k|\le10$, and $|kq|\le33,290$.
 The subtraction fits `i32` and the final result fits `i16`.
+
+### Canonical normalization refinement
+
+The input is an `i16` representative with `-4993 <= x <= 6657`.
+With modulus `q = 3329`, bias `b = 1664`, and reciprocal
+`v = 20159`, the original construction was:
+
+```text
+s = x - b
+k = floor((v*s + 2^25) / 2^26)
+centered = s - k*q
+result = centered + b
+```
+
+The biased value lies in `[-6657, 4993]`, within the signed
+halfword domain of the [centered Barrett proof](#centered-barrett).
+That proof gives the exact nearest integer to `s/q`. Therefore
+
+$$
+k=\left\lfloor\frac{x-1664}{3329}+\frac12\right\rfloor
+ =\left\lfloor\frac{x+1/2}{3329}\right\rfloor
+ =\left\lfloor\frac{x}{3329}\right\rfloor.
+$$
+
+For the last equality, write `x = jq + r` by Euclidean division
+with `0 <= r <= q-1`, including when x is negative.
+Then `0 <= r + 1/2 < q`, so adding one half to the numerator
+does not advance the quotient. Substituting `s = x - b` in
+`s - k*q + b` gives exactly `x - k*q` in the integers.
+As k is the Euclidean quotient, this is the canonical residue.
+The quotient transitions inside the input interval occur at
+`-3329`, `0`, and `3329`.
+
+| Computation | Exact interval | Rust representation |
+| --- | --- | --- |
+| Original input after sign extension | `[-4993, 6657]` | `i32` |
+| Bias subtraction `s = x - 1664` | `[-6657, 4993]` | `i32` |
+| Reciprocal product `20159*s` | `[-134198463, 100653887]` | `i32` |
+| Rounded numerator `20159*s + 33554432` | `[-100644031, 134208319]` | `i32` |
+| Arithmetic right shift by 26 | `[-2, 1]` | `i32` |
+| Quotient product `k*3329` | `[-6658, 3329]` | `i32` |
+| Difference `x-k*3329` | `[0, 3328]` | `i32` |
+| Canonical result | `[0, 3328]` | `u16` |
+
+Positive multipliers make the product and numerator bounds follow
+from their endpoints. The shift floors division by `2^26`,
+including for negative numerators. The quotient extrema occur at
+the input endpoints. The final interval uses the dependence of
+k on x through Euclidean division, and both extrema occur
+(for example, at `0` and `-1`). Every ordinary operation fits
+its type and the final narrowing preserves the integer value.
+The selected implementation uses no wrapping. In the comparison
+candidate the bias used `i16::wrapping_sub`. Its result equals the
+exact shifted integer here because the entire shifted interval
+fits `i16`.
+
+Separately, the output identity holds modulo `2^16`. This explains
+why LLVM could sometimes cancel the biases after narrowing in the
+earlier implementation. The source proof is the bounded integer
+argument above. Production correctness does not depend on
+compiler cancellation, narrowing of intermediates by LLVM,
+or selection of any specific instruction.
+[Supplementary overflow-check codegen investigation](ml-kem-overflow-check-codegen.md)
+
+The implementation passes the widened biased input to the same private
+`centered_quotient` helper as centered normalization, then computes
+`x - k*q` directly. It preserves the mathematical function across its
+entire original domain and removes redundant output arithmetic. The
+integer bounds and the unconditional correction preserve the existing
+integer-safety and scheduling contracts. The code states the identity
+explicitly, avoiding dependence on the prior optimization trajectory.
+The Cortex-M33 probe comparison below also favors this form.
 
 ### Unsigned Barrett and constant remainder
 
@@ -256,7 +328,7 @@ are asserted before oracle reduction.
 | --- | ---: |
 | C to S, S to C, canonical negation, centered negation | 3,329 each |
 | Centered Barrett over the complete `i16` domain | 65,536 |
-| Shifted canonical normalizer and original sign-mask contract | 11,651 and 6,658 respectively |
+| Canonical normalization against oracle, original shifted expression and interval | 11,651 per check |\n| Original sign-mask contract | 6,658 |
 | Canonical and centered addition and subtraction | 11,082,241 per operation |
 | Canonical Barrett multiplication and compiler remainder multiplication | 11,082,241 per candidate |
 | Montgomery encode, decode, and round trip | 3,329 each |
@@ -298,7 +370,14 @@ for its pseudorandom pattern, with seven further patterns
 covering zero, sparse, positive and negative extrema, both
 signs of the extremal product, alternating signs and structured data.
 
-## Cortex-M33 generated-code examination
+The canonical normalization equivalence test compares with the
+independent Euclidean oracle first, then the original shifted expression,
+and checks the interval separately. The exhaustive input sequence
+includes both endpoints, zero, every in-domain multiple of the modulus
+and their immediate neighbors. The original expression exists only in
+the hosted test and the historical development reproducer.
+
+## Phase 1 Cortex-M33 generated-code baseline\n\nThis section records the original shifted-centered construction.\nUse revision `742e344106bfa5bae2c876bf01132aa7c7df3f63`\nfor these historical observations. The refinement comparison follows\nin a separate section.
 
 ### Processor and build
 
@@ -552,7 +631,7 @@ range and normalization cost affect comparisons. Signed Montgomery,
 centered normalization and the ordinary building blocks are
 portable candidates awaiting review and integration.
 
-## Verification results and review status
+## Phase 1 verification results and review status
 
 The following local commands and CI policy equivalents passed.
 
@@ -604,3 +683,293 @@ CMVP module validation, and production readiness unestablished. The
 maintainer retains approval of the arithmetic proofs, emitted code and
 future representation and integration decisions. The investigation stops
 at scalar field arithmetic.
+
+## Refinement Cortex-M33 comparison
+
+The comparison used the documented CPU-default features and build
+settings on Rust 1.98.1 (LLVM 22.1.8), GNU Arm binutils 2.42,
+`thumbv8m.main-none-eabi`, `cortex-m33`, optimization level 3,
+fat LTO, one codegen unit and aborting panic. Each candidate was
+compiled with overflow checks off and on. The original field source
+is from the historical revision specified above. The same development
+probe source, including the added isolated normalizer and unary arrays,
+was used for all candidates.
+
+The wrapped and widened columns express the respective folded
+computations inline in the normalizer. The adopted form also uses
+widened arithmetic, with the quotient expression factored into
+one shared private helper. In this context it trades neither
+readability nor code generation for the reuse. A widened bias
+followed by an explicit `i16` cast and sign extension was also
+tried. Its counts matched the wrapped candidate for the rows below.
+A cast back to a halfword is unnecessary under the contract.
+
+### Instruction counts
+
+Each cell gives unchecked / checked. Isolated counts include prologue
+and return. Loop counts run from the backedge target to its branch,
+inclusive.
+
+| Isolated probe | Original | Folded wrapped | Folded widened | Adopted shared widened |
+| --- | ---: | ---: | ---: | ---: |
+| Canonical normalization | 10 / 10 | 10 / 10 | 9 / 9 | 9 / 9 |
+| Canonical addition | 11 / 11 | 11 / 11 | 10 / 10 | 10 / 10 |
+| Canonical subtraction | 11 / 11 | 11 / 11 | 10 / 10 | 10 / 10 |
+| Canonical negation | 13 / 13 | 13 / 13 | 11 / 11 | 11 / 11 |
+| Barrett multiplication | 21 / 18 | 19 / 18 | 17 / 17 | 17 / 17 |
+| Mixed Montgomery to canonical | 18 / 16 | 17 / 16 | 16 / 15 | 16 / 15 |
+| Mixed radix-256 to canonical | 23 / 21 | 21 / 21 | 18 / 18 | 18 / 18 |
+
+| Array loop | Original | Folded wrapped | Folded widened | Adopted shared widened |
+| --- | ---: | ---: | ---: | ---: |
+| Canonical normalization | 8 / 8 | 8 / 8 | 7 / 7 | 7 / 7 |
+| Canonical addition | 12 / 12 | 12 / 12 | 11 / 11 | 11 / 11 |
+| Canonical subtraction | 12 / 12 | 12 / 12 | 11 / 11 | 11 / 11 |
+| Canonical negation | 9 / 9 | 9 / 9 | 9 / 9 | 9 / 9 |
+| Barrett multiplication | 16 / 14 | 14 / 14 | 13 / 13 | 13 / 13 |
+| Mixed Montgomery to canonical | 16 / 15 | 15 / 15 | 14 / 14 | 14 / 14 |
+| Mixed radix-256 to canonical | 20 / 18 | 18 / 18 | 17 / 17 | 17 / 17 |
+
+The wrapped candidate reproduces the earlier improvements. The
+widened form lets LLVM combine the bias and rounding constant
+as `33554432 - 1664*20159 = 9856`. For the widened source this
+reassociation is within `i32` even before the final narrowing,
+including with checks on. The wrapped candidate's halfword wrap
+is visible to LLVM and the bias was emitted separately in the
+examined arithmetic. The adopted form therefore saves one more
+instruction in each of the three multiplication loops and
+preserves the simple widened source. No instruction-count
+regressions were observed in the other consumers examined.
+The centered-only operations, raw Montgomery, constant remainder,
+and fixed-schedule probes retained their prior instruction sequences
+within each policy. Standalone `reduce_u32` moved from 18 / 15
+to 14 / 14, and canonical ordinary multiplication via Montgomery
+moved from 35 / 34 to 34 / 34.
+
+### Emitted instructions and resource use
+
+The adopted isolated normalizer emits the following instructions
+under both policies. Signed bottom halfwords are denoted by
+`SMLABB`. The last MAC returns the low halfword of the original
+input minus the modulus times the quotient.
+
+```asm
+push    {r7, lr}
+mov     r7, sp
+mov.w   r1, #9856
+movw    r2, #20159
+smlabb  r1, r2, r0, r1
+asrs    r1, r1, #26
+mvn.w   r2, #3328
+smlabb  r0, r1, r2, r0
+pop     {r7, pc}
+```
+
+The adopted Barrett array body is identical under both policies.
+
+```asm
+mov     r6, r3
+ldrh.w  r3, [r0, r3, lsl #1]
+ldrh.w  r4, [r1, r6, lsl #1]
+mul.w   r3, r4, r3
+umull   r4, r5, r3, ip
+mla     r4, r5, lr, r3
+adds    r3, r6, #1
+smlabb  r5, r9, r4, r8
+asrs    r5, r5, #26
+smlabb  r4, r5, sl, r4
+cmp.w   r3, #256
+strh.w  r4, [r2, r6, lsl #1]
+bne.n   0x24
+```
+
+The first `MLA` uses `lr=62207` to form the remainder's low
+halfword, with `ip=1290167` in `UMULL`. The two `SMLABB` use
+the hoisted `r8=9856`, `r9=20159` and `sl=-3329`. The original
+unchecked loop used `r4` for the index, `r3` for the remainder
+then biased operand, and separate `MUL.W`, shifted `ADD.W`
+and rebias `ADD.W` for output. The wrapped unchecked candidate
+retains the first-register assignment and the high-halfword
+bias with `lr=0xf9800000`, but uses a single full-word `MLA`
+on the saved remainder. The selected version uses `r3` for the
+index and `r4` for the remainder and result, and keeps the
+same eight saved registers. All forms load two halfwords and
+store one per element.
+
+The signed mixed loop keeps the REDC numerator in a register.
+`SMLABT` takes the signed top halfword of that numerator and
+uses 9856 for the rounding term. The final correction uses
+`MUL.W` and shifted `ADD.W`. Its checked code uses `r9=-3329`
+for both corrections and logically extracts the top halfword
+for the final sum, while unchecked uses `sl=62207` for the final
+product and an arithmetic shift. The low halfword of the sum
+is the same. The radix-256 loop uses `UXTB`, `MUL.W` and shifted
+`ADD.W` for each step, then `SMLABB` with 9856 and the signed
+low halfword. Its final recombination is `MLA` with 62207
+unchecked and `SMLABB` with −3329 checked. Both use eight saved
+registers compared with nine in the original radix-256 loop.
+Both mixed loops preserve the coefficient load and store counts.
+
+Canonical add and subtract put their widened sum or difference
+directly into the reciprocal MAC with 9856. Isolated negation
+uses `NEGS` for the numerator input and ends with `MUL.W`
+and `SUBS` against the original input. The unary array probes
+use one coefficient load and one store, and the add/subtract
+loops use two coefficient loads and one store. Constants are
+hoisted outside the loops. Canonical negation has the same
+steady-state count and a shorter static body, 18 instructions
+versus 22, in both policies.
+
+
+For the remaining adopted probes, the table gives emitted mnemonic
+sequences. For arrays it lists the loop body. The disassembly
+commands below also show operands and each preheader.
+
+| Probe | Unchecked | Checked when different |
+| --- | --- | --- |
+| `add` | `push mov add mov.w movw smlabb asrs mvn.w smlabb pop` | Same |
+| `subtract` | `push mov subs mov.w movw smlabb asrs mvn.w smlabb pop` | Same |
+| `negate` | `push mov negs mov.w movw smlabb asrs mvn.w mul.w subs pop` | Same |
+| `multiply_barrett` | `push mov uxth uxth mul.w movw movt umull movw mla mov.w movw smlabb asrs mvn.w smlabb pop` | Same |
+| `multiply_mixed_canonical` | `push mov smulbb movs movt mul.w mvn.w smlabt mov.w movw smlabt asrs movw mul.w add.w pop` | `push mov smulbb movs movt mul.w mvn.w smlabt mov.w movw smlabt asrs mul.w add.w pop` |
+| `multiply_radix256_mixed_canonical` | `push mov smulbb uxtb mvn.w mul.w add.w uxtb movw mul.w add.w mov.w movw smlabb asrs movw mla pop` | `push mov smulbb uxtb mvn.w mul.w add.w uxtb movw mul.w add.w mov.w movw smlabb asrs mvn.w smlabb pop` |
+| `normalize_canonical_array` | `ldrsh.w subs smlabb mov.w smlabb strh.w bne.n` | Same |
+| `add_array` | `ldrh.w ldrh.w mov add smlabb adds asrs smlabb cmp.w strh.w bne.n` | Same |
+| `subtract_array` | `ldrh.w ldrh.w mov subs smlabb adds asrs smlabb cmp.w strh.w bne.n` | Same |
+| `negate_array` | `ldrh.w subs rsb smlabb mov.w mul.w sub.w strh.w bne.n` | Same |
+| `mixed_canonical_array` | `ldrsh.w ldrsh.w mov mul.w mul.w smlabt smlabt asrs adds mul.w add.w cmp.w strh.w bne.n` | Same |
+| `radix256_mixed_array` | `ldrsh.w ldrsh.w mov mul.w uxtb mul.w add.w uxtb mul.w add.w smlabb asrs adds mla cmp.w strh.w bne.n` | `ldrsh.w ldrsh.w mov mul.w uxtb mul.w add.w uxtb mul.w add.w smlabb adds asrs smlabb cmp.w strh.w bne.n` |
+
+### Reproduction for the refinement
+
+Run this Bash excerpt from the workspace root. It builds scratch
+copies of the original and both inline folded candidates using the
+current probe. The adopted source is copied directly.
+
+```bash
+mlkem=crates/cryptographic_primitives/kytheros_mlkem
+baseline=742e344106bfa5bae2c876bf01132aa7c7df3f63
+scratch=$(mktemp -d)
+mkdir "$scratch/src" "$scratch/dev"
+cp "$mlkem/dev/probe.rs" "$scratch/dev/"
+cp "$mlkem/src/comparison.rs" "$scratch/src/"
+git show "$baseline:$mlkem/src/field.rs" > "$scratch/original.rs"
+
+for candidate in original wrapped widened adopted; do
+  case "$candidate" in
+    original) cp "$scratch/original.rs" "$scratch/src/field.rs" ;;
+    adopted) cp "$mlkem/src/field.rs" "$scratch/src/field.rs" ;;
+    wrapped|widened)
+      awk -v candidate="$candidate" '
+        /^pub\(super\) fn normalize_canonical\(/ {
+          print
+          if (candidate == "wrapped")
+            print "    let shifted = i32::from(value.wrapping_sub(CENTER as i16));"
+          else {
+            print "    let value = i32::from(value);"
+            print "    let shifted = value - CENTER;"
+          }
+          print "    let quotient = (20_159 * shifted + (1 << 25)) >> 26;"
+          if (candidate == "wrapped")
+            print "    (i32::from(value) - quotient * MODULUS) as u16"
+          else
+            print "    (value - quotient * MODULUS) as u16"
+          skip = 1
+          next
+        }
+        /^}/ { skip = 0 }
+        !skip
+      ' "$scratch/original.rs" > "$scratch/src/field.rs"
+      ;;
+  esac
+  for checks in no yes; do
+    out="$scratch/$candidate-$checks"
+    rustc --edition 2024 --crate-name mlkem_probe --crate-type lib \
+      --target thumbv8m.main-none-eabi -C target-cpu=cortex-m33 \
+      -C opt-level=3 -C lto=fat -C codegen-units=1 -C panic=abort \
+      -C overflow-checks="$checks" -D warnings \
+      --emit=obj="$out.o",llvm-ir="$out.ll" "$scratch/dev/probe.rs"
+    arm-none-eabi-objdump -drC "$out.o" > "$out.dis"
+    arm-none-eabi-nm -uC "$out.o"
+    arm-none-eabi-readelf -A "$out.o"
+  done
+done
+```
+
+### Execution review and deferred timing work
+
+All canonical consumers examined use an unconditional reciprocal
+calculation and correction. The reviewed objects have no coefficient-
+dependent conditional branches or predicated instructions on these
+paths. Comparisons in the array bodies test the index or remaining
+element count and their flags feed public loop backedges. Flag-setting
+arithmetic on field values does not feed those conditions. Operand
+addresses use the public index and fixed base pointers. No division,
+arithmetic helpers or overflow failure paths appeared in the
+examined normalizer or its consumers, in either build. The only
+panic reference in any checked probe object is the separate
+development sign-mask control, whose overflow branch is unreachable
+under its documented input bounds. Its unchecked sign predication
+remains a separate historical observation.
+
+The instruction counts do not establish processor-specific
+operand-independent latency or physical timing. Future work
+includes operand-dependent latency of the relevant Cortex-M33
+instructions, timing of condition-passed and condition-failed
+register-only instructions in `IT` blocks, instruction pairing
+and dependencies, multiply and MAC latency and throughput,
+memory-system and instruction-fetch effects, and inspection of
+actual linked cryptographic callers. Physical timing characterization
+on the STM32U5A5ZJ remains deferred. Execution-time independence
+and physical leakage resistance require separate evidence.
+
+### Refinement verification results
+
+All 11,651 inputs matched the independent Euclidean oracle and
+the original shifted-centered expression, and passed the separate
+output-interval assertion. An independent enumeration with exact
+integers also reproduced the extrema in the bounds table and
+confirmed each reciprocal quotient against floor division by 3329.
+Existing exhaustive tests of consumers remained in place and passed,
+including all canonical ordinary Barrett pairs and canonical
+normalization of the mixed and bounded multiplication results.
+
+| Hosted run | Result | Test harness time | Command wall time |
+| --- | --- | ---: | ---: |
+| Locked workspace, default settings | 155 passed, including all seven field tests | 24.49 s for the field tests | 82.72 s |
+| ML-KEM, explicit overflow checks off | 7 passed | 23.99 s | 25.44 s |
+| ML-KEM, explicit overflow checks on | 7 passed | 26.27 s | 27.66 s |
+
+The explicit checks used the unoptimized hosted test profile and
+isolated scratch target directories. Verbose Cargo output showed
+the requested `-C overflow-checks` option on the test binary in
+each run. The command wall times include compilation and may
+reflect parallel host work. No Cargo profile was modified.
+
+```sh
+cargo fmt --all --check
+rustfmt --check --edition 2024 crates/cryptographic_primitives/kytheros_mlkem/dev/probe.rs
+find crates -type f -name '*.rs' -exec awk '
+  length($0) > 80 { print FILENAME, FNR, length($0); failed = 1 }
+  END { exit failed }
+' {} +
+cargo check --workspace --all-targets --locked
+cargo build --workspace --locked
+cargo clippy --workspace --all-targets --locked -- -D warnings
+/usr/bin/time -p cargo test --workspace --all-targets --locked
+cargo test --doc --workspace --locked
+RUSTDOCFLAGS="-D rustdoc::broken_intra_doc_links" cargo doc --workspace --no-deps --locked
+cargo check --workspace --locked --target thumbv6m-none-eabi
+cargo build --workspace --release --locked --target thumbv8m.main-none-eabi
+git diff --check
+for checks in no yes; do
+  /usr/bin/time -p env RUSTFLAGS="-C overflow-checks=$checks" \
+    cargo test -vv --locked -p kytheros_mlkem --lib \
+    --target-dir "/tmp/mlkem-adopt-tests-$checks"
+done
+```
+
+All listed checks passed, including 24 doctests. The maintainer's
+remaining review is the source proof and the compiler-specific
+evidence. Future linked-code and physical timing review remain
+separate from this refinement.
