@@ -1,0 +1,10 @@
+*.DS_Store
+
+# LaTeX intermediate files
+*.aux
+*.out
+*.fdb_latexmk
+*.fls
+*.log
+*.pdf
+*.synctex.gz

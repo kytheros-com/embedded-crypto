@@ -1,0 +1,549 @@
+\documentclass[11pt,letterpaper]{article}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{tikz}
+\usepackage[hidelinks]{hyperref}
+
+\newtheorem{theorem}{Theorem}[section]
+\newtheorem{lemma}[theorem]{Lemma}
+\newtheorem{proposition}[theorem]{Proposition}
+\newtheorem{corollary}[theorem]{Corollary}
+\theoremstyle{definition}
+\newtheorem{definition}[theorem]{Definition}
+\newtheorem{example}[theorem]{Example}
+\theoremstyle{remark}
+\newtheorem{remark}[theorem]{Remark}
+\newcommand{\F}{\mathbb{F}}
+\newcommand{\Z}{\mathbb{Z}}
+\newcommand{\ord}{\operatorname{ord}}
+\newcommand{\CRT}{\operatorname{CRT}}
+\newcommand{\br}{\operatorname{br}}
+\newcommand{\REDC}{\operatorname{REDC}}
+
+\title{Mathematical Foundations of Module-Lattice Cryptography}
+\author{Kytheros}
+\date{December 2026 --- Working manuscript}
+
+\begin{document}
+\maketitle
+\begin{abstract}
+This evolving manuscript develops the mathematical foundations shared by
+ML-KEM and ML-DSA, with emphasis on the relationship between finite-field
+Fourier analysis, Galois theory, polynomial quotient rings, and the Chinese
+remainder theorem. The fast number-theoretic transform is derived as a
+sequence of quotient-ring isomorphisms rather than introduced as a
+computational formula. Mathematical correctness, integer-representation
+bounds, and verification are distinguished from machine-level timing and
+physical assurance. This initial revision develops the algebraic foundations
+and the ML-KEM factorization; later sections identify planned work rather
+than completed implementation or assurance claims.
+\end{abstract}
+\tableofcontents
+
+\section*{Scope and relationship to engineering records}
+\addcontentsline{toc}{section}{Scope and relationship to engineering records}
+The aim is effective reuse of mathematical theory and verification methods
+without imposing an unnecessary common production arithmetic implementation.
+ML-KEM and ML-DSA use different primes and consequently require different
+integer bounds, reduction strategies, and transform decompositions.
+The normative algorithm specifications are FIPS 203 and FIPS 204
+\cite{fips203,fips204}. This manuscript is an explanatory companion, not a
+replacement for either standard. Changes to the standardized probability
+distributions or signing algorithms are outside the embedded-crypto project.
+
+The implementation-specific records reside in \texttt{docs/engineering/}.
+The scalar arithmetic contracts, exhaustive tests, and compiler evidence
+appear in the file
+\begin{quote}
+\texttt{ml-kem-field-arithmetic.md}.
+\end{quote}
+The historical compiler experiment is documented in
+\begin{quote}
+\texttt{ml-kem-overflow-check-codegen.md}.
+\end{quote}
+The present document contains mathematical arguments independent of a
+particular Rust implementation or compiler. Compilation of this document is
+not a dependency of the cryptographic build or test infrastructure.
+
+\part{Common algebraic foundations}
+\section{Finite fields and roots of unity}\label{sec:roots}
+Throughout the algebraic development let $K=\F_q$, where $q$ is an odd prime
+power, and let $n=2^m$ with $m\geq 1$. Both standardized applications use prime
+$q$ and $n=256$. The multiplicative group $K^\times$ is cyclic of order $q-1$.
+Thus a primitive $h$th root of unity exists in $K$ precisely when $h\mid q-1$.
+If $\zeta$ has order $2^a$ with $a\geq1$, then
+$\zeta^{2^{a-1}}=-1$, since this power is the unique element of order two.
+
+\section{Integer representatives and modular arithmetic}\label{sec:reps}
+For prime $q$, canonical and centered representatives of $\F_q$ are,
+respectively,
+\[
+[0,q-1]\cap\Z,\qquad
+[-(q-1)/2,(q-1)/2]\cap\Z.
+\]
+A lazy representative belongs to a larger, explicitly proved interval.
+Its numerical interval is independent of its scaling convention.
+For a radix $R$ coprime to $q$, a representative with scale exponent $e$
+encodes $a$ by an integer congruent to $aR^e$ modulo $q$.
+Addition requires matching scale exponents. Ordinary multiplication adds
+exponents; Montgomery reduction, defined by
+$\REDC(T)\equiv TR^{-1}\pmod q$, decreases the exponent by one.
+In particular,
+\[
+\REDC(a(bR))\equiv ab,\qquad
+\REDC((aR)(bR))\equiv abR\pmod q.
+\]
+A fixed twiddle can therefore be Montgomery-scaled even when the coefficients
+are ordinary representatives. The choice of representative interval and
+scale for a complete transform pipeline remains an engineering decision.
+
+If $|S_0|\le L_0$, $|a_i|\le A$, and $|b_i|\le B$, then every prefix of a
+product accumulation satisfies
+\begin{equation}\label{eq:accum}
+\left|S_0+\sum_{i=0}^{j-1}a_ib_i\right|\le L_0+jAB.
+\end{equation}
+A static reduction schedule must respect both storage bounds and the input
+contract of the next reducer. The schedule must not depend on the actual
+magnitude, sign, or sparsity of secret values. Reduction is performed at the
+prescribed point even if an intermediate value is zero.
+
+\section{Polynomial quotient rings and negacyclic convolution}
+\label{sec:negacyclic}
+Define
+\[
+R_{q,n}=K[X]/(X^n+1).
+\]
+Every element has a unique representative of degree less than $n$.
+For $a(X)=\sum_{i=0}^{n-1}a_iX^i$ and $b(X)=\sum_{j=0}^{n-1}b_jX^j$,
+ordinary polynomial multiplication followed by $X^n=-1$ gives
+\begin{equation}\label{eq:convolution}
+(ab)_k=\sum_{i+j=k}a_ib_j-\sum_{i+j=k+n}a_ib_j,
+\qquad 0\le k<n,
+\end{equation}
+where all indices in the sums lie in $[0,n-1]$. This is negacyclic
+convolution, in contrast to cyclic convolution in $K[X]/(X^n-1)$.
+Equation~\eqref{eq:convolution} provides an independent reference for
+multiplication in the quotient ring.
+
+\section{Cyclotomic polynomials and Frobenius orbits}\label{sec:frobenius}
+Since $n$ is a power of two, $X^n+1=\Phi_{2n}(X)$, where $\Phi_{2n}$ is
+the cyclotomic polynomial of index $2n$. In an algebraic closure of $K$,
+its roots are precisely the primitive $2n$th roots of unity. They are
+simple, because the characteristic is odd and does not divide $n$.
+
+\begin{theorem}\label{thm:degree}
+Let $d=\ord_{2n}(q)$, the multiplicative order of $q$ in
+$(\Z/2n\Z)^\times$. Every irreducible factor of $X^n+1$ over $K$ has
+degree $d$, and there are $n/d$ such factors.
+\end{theorem}
+\begin{proof}
+Fix a primitive $2n$th root $\xi$. The roots are $\xi^k$ for odd $k$
+modulo $2n$. Frobenius sends $\xi^k$ to $\xi^{kq}$. Its orbit closes
+at the least positive $d$ for which $kq^d\equiv k\pmod{2n}$.
+Since $k$ is invertible modulo $2n$, this is equivalent to
+$q^d\equiv1\pmod{2n}$. Over a finite field the minimal polynomial
+of an algebraic element is the product over its Frobenius orbit.
+Thus every factor has degree $d$, and the $n$ roots partition into
+$n/d$ orbits.
+\end{proof}
+
+A useful special case occurs when $q\equiv 1\pmod n$ but
+$q\not\equiv1\pmod{2n}$. Then $q\equiv n+1\pmod{2n}$, so $d=2$.
+For odd $k$, Frobenius pairs $\xi^k$ with $-\xi^k$.
+The corresponding minimal polynomial is $X^2-\xi^{2k}$.
+When $q\equiv1\pmod{2n}$, every orbit has size one and the polynomial
+splits completely over $K$.
+
+\section{Characters, group algebras, and Fourier analysis}
+\label{sec:fourier}
+Let $C_h=\langle g\rangle$ be cyclic of order $h$, with $h$ prime to the
+characteristic of $K$. The group algebra is
+$K[C_h]\cong K[X]/(X^h-1)$, under $g\leftrightarrow X$.
+If $K$ contains all $h$th roots of unity, the characters
+$\chi:C_h\to K^\times$ index its scalar Fourier components. The transform
+with positive exponent convention is
+\[
+\widehat a(\chi)=\sum_{j=0}^{h-1}a_j\chi(g)^j.
+\]
+It is polynomial evaluation at $\chi(g)$. Multiplication in the group
+algebra is cyclic convolution of coefficient vectors, and its Fourier
+transform is coordinatewise multiplication. The inverse convention uses
+inverse characters and the factor $h^{-1}$.
+
+The negacyclic quotient is not the same group algebra. Over a splitting
+field containing a primitive $2n$th root $\xi$, the substitution
+$X\mapsto\xi Y$ identifies it with the cyclic quotient by $Y^n-1$.
+Indeed $(\xi Y)^n+1=1-Y^n$. Its evaluation points are
+$\xi(\xi^2)^j$, $0\le j<n$. This is a twisted cyclic Fourier transform,
+or equivalently evaluation at the odd characters of $C_{2n}$.
+If the roots do not lie in the base field, the Frobenius-conjugate
+components must be kept together when descending the decomposition to $K$.
+
+\section{Chinese remainder isomorphisms}\label{sec:crt}
+If $X^n+1=\prod_j p_j(X)$ is its irreducible factorization, the factors
+are pairwise coprime. The Chinese remainder theorem gives the $K$-algebra
+isomorphism
+\begin{equation}\label{eq:crt}
+R_{q,n}\longrightarrow\prod_j K[X]/(p_j),\qquad
+f\longmapsto(f\bmod p_j)_j.
+\end{equation}
+By Theorem~\ref{thm:degree}, each component is abstractly a copy of
+$\F_{q^d}$, but its particular coordinates and multiplication rules depend
+on $p_j$. The total dimension remains $n$ over $K$. Multiplication
+between different CRT components disappears entirely.
+
+\section{Recursive factorization and fast Fourier transforms}
+\label{sec:butterfly}
+\begin{proposition}[Forward butterfly]\label{prop:forward}
+For $c\in K^\times$ and positive integer $h$, the CRT isomorphism
+\[
+\frac{K[X]}{(X^{2h}-c^2)}\cong
+\frac{K[X]}{(X^h-c)}\times\frac{K[X]}{(X^h+c)}
+\]
+is represented, for $f=A+X^hB$ with $\deg A,\deg B<h$, by
+\begin{equation}\label{eq:butterfly}
+(A,B)\longmapsto(A+cB,A-cB).
+\end{equation}
+\end{proposition}
+\begin{proof}
+The two factors differ by the nonzero constant $2c$, hence are coprime.
+Substituting $X^h=c$ and $X^h=-c$ in the respective quotients gives the
+stated representatives.
+\end{proof}
+
+The computation acts coefficientwise on two length-$h$ vectors.
+Its matrix on each pair is
+\[
+T_c=\begin{pmatrix}1&c\\1&-c\end{pmatrix},\qquad \det T_c=-2c\ne0.
+\]
+The butterfly thus arises from the coordinate expression of a quotient-ring
+homomorphism, rather than from an ad hoc rearrangement of a DFT sum.
+Repeated splitting gives an FFT whenever the required square roots exist
+in the base field. If $s$ full binary stages occur, each stage uses $n/2$
+butterflies and the total is $sn/2$. In particular, this is $O(n\log n)$.
+The exact leaf ordering depends on the ordering of the two children at
+each split; it is part of the transform definition, not a mathematical
+ambiguity in the CRT.
+
+\section{Inverse transforms and normalization}\label{sec:inverse}
+The inverse of the matrix in Proposition~\ref{prop:forward} is
+\begin{equation}\label{eq:inverse}
+T_c^{-1}=\frac12\begin{pmatrix}1&1\\c^{-1}&-c^{-1}\end{pmatrix}.
+\end{equation}
+Thus the two child representatives $U,V$ reconstruct the parent via
+$A=(U+V)/2$ and $B=c^{-1}(U-V)/2$.
+The inverse traverses the factorization tree in reverse order.
+All stages are $K$-linear, so if the tree has $s$ full levels the factors
+$1/2$ may be deferred and applied once as $2^{-s}$ to every coefficient.
+This is an algebraic equivalence; bounds for a particular lazy integer
+implementation must be established separately.
+
+\part{ML-KEM specialization}
+\section{Arithmetic over \texorpdfstring{$\F_{3329}$}{F(3329)}}\label{sec:kemfield}
+Here $q=3329=13\cdot 2^8+1$. It is prime by trial division through 57.
+Canonical representatives lie in $[0,3328]$ and centered representatives in
+$[-1664,1664]$. Both fit in 16-bit storage. The maximum magnitude of a
+product of centered representatives is $1664^2=2768896$.
+
+For Montgomery radix $R=2^{16}$, the identity
+\[
+(1+13\cdot256)(1-13\cdot256)=1-169R
+\]
+gives $q^{-1}\equiv-3327\pmod R$. Also $(13\cdot256)^2\equiv1\pmod q$
+gives $R^{-1}\equiv169\pmod q$. We have $R\equiv2285\pmod q$ and
+$R^2\equiv1353\pmod q$.
+For $-qR/2\le T<qR/2$, choose the signed halfword representative $u$ of
+$Tq^{-1}\bmod R$. The integer quotient $(T-uq)/R$ represents $TR^{-1}$ modulo $q$. Since $-R/2\le u<R/2$, the numerator lies strictly between
+$-qR$ and $qR$: the upper bound follows from $T<qR/2$, and the lower
+bound from $u<R/2$. The quotient therefore lies in $[-3328,3328]$.
+
+\begin{proposition}[Centered reciprocal reduction]\label{prop:centered}
+For $-32768\le x\le32767$, set
+$k=\lfloor(20159x+2^{25})/2^{26}\rfloor$.
+Then $x-kq$ is the centered representative of $x$ modulo $q$.
+\end{proposition}
+\begin{proof}
+Since $20159q-2^{26}=447$, the error between $20159x/2^{26}$ and
+$x/q$ has magnitude at most $447/(2048q)<1/(2q)$.
+As $q$ is odd, $x/q$ is at least $1/(2q)$ from any half-integer.
+Thus the approximation cannot cross a nearest-integer rounding boundary,
+and $k=\lfloor x/q+1/2\rfloor$. The centered interval follows.
+\end{proof}
+
+\begin{corollary}[Canonical normalization]\label{cor:canonical}
+For $-4993\le x\le6657$, compute
+$k=\lfloor(20159(x-1664)+2^{25})/2^{26}\rfloor$.
+Then $x-kq$ is the canonical representative of $x$.
+\end{corollary}
+\begin{proof}
+The biased input is in $[-6657,4993]$, so
+Proposition~\ref{prop:centered} gives
+\[
+k=\left\lfloor\frac{x-1664}{q}+\frac12\right\rfloor
+ =\left\lfloor\frac{x+1/2}{q}\right\rfloor
+ =\left\lfloor\frac{x}{q}\right\rfloor.
+\]
+The last equality follows from Euclidean division $x=jq+r$ with
+$0\le r<q$: $r+1/2<q$. Therefore $x-kq\in[0,q-1]$.
+The original centered-then-rebiased expression
+$(x-1664)-kq+1664$ equals $x-kq$ as an exact integer identity.
+\end{proof}
+The widened numerator can equivalently be written $20159x+9856$.
+The engineering record contains the exact intermediate bounds and the
+compiler evidence for expressing this cancellation in safe Rust.
+
+\section{Quadratic factorization}\label{sec:kemfactor}
+The order of $K^\times$ is $3328=13\cdot256$. Choose a primitive 256th
+root $\zeta\in K$. There are no primitive 512th roots in $K$.
+The roots of $Y^{128}+1$ are precisely the 128 distinct elements
+$\zeta^{2j+1}$, $0\le j<128$. Substituting $Y=X^2$ yields
+\begin{equation}\label{eq:kemfactor}
+\boxed{X^{256}+1=\prod_{j=0}^{127}(X^2-\zeta^{2j+1}).}
+\end{equation}
+\begin{proposition}\label{prop:irreducible}
+All factors in \eqref{eq:kemfactor} are irreducible over $K$.
+\end{proposition}
+\begin{proof}
+If $\alpha^2=\zeta^{2j+1}$ in $K$, then $\alpha^2$ has order 256.
+The identity $\ord(\alpha^2)=\ord(\alpha)/\gcd(2,\ord(\alpha))$
+forces $\ord(\alpha)=512$, contradicting $512\nmid3328$.
+Alternatively, Euler's criterion gives
+$(\zeta^{2j+1})^{1664}=(-1)^{13(2j+1)}=-1$,
+so the constant is a quadratic nonresidue.
+\end{proof}
+
+The Galois-theoretic explanation is Theorem~\ref{thm:degree}:
+$3329\equiv257\pmod{512}$ has order two. In $\F_{q^2}$ choose
+$\xi$ with $\xi^2=\zeta$; it has order 512. For odd $k$,
+\[
+(\xi^k)^q=\xi^{257k}=-\xi^k.
+\]
+The conjugate roots give $(X-\xi^k)(X+\xi^k)=X^2-\zeta^k$.
+The NTT may thus be viewed as Fourier decomposition descended to the
+base field, retaining pairs of Frobenius-conjugate character components.
+
+\section{The seven-stage NTT}\label{sec:kemntt}
+The first splitting is
+\[
+X^{256}+1=(X^{128}-\zeta^{64})(X^{128}-\zeta^{192}).
+\]
+The next splits take square roots of the corresponding constants.
+Figure~\ref{fig:tree} shows the beginning of the recursion.
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[every node/.style={font=\small,inner sep=3pt}]
+\node (a) at (0,0) {$X^{256}+1$};
+\node (b) at (-3,-1) {$X^{128}-\zeta^{64}$};
+\node (c) at (3,-1) {$X^{128}-\zeta^{192}$};
+\node (d) at (-4.5,-2) {$X^{64}-\zeta^{32}$};
+\node (e) at (-1.5,-2) {$X^{64}-\zeta^{160}$};
+\node (f) at (1.5,-2) {$X^{64}-\zeta^{96}$};
+\node (g) at (4.5,-2) {$X^{64}-\zeta^{224}$};
+\draw (a)--(b) (a)--(c) (b)--(d) (b)--(e) (c)--(f) (c)--(g);
+\foreach \p in {d,e,f,g} {\draw[dotted] (\p.south)--++(0,-.7);}
+\node at (0,-3.25) {Five further splitting stages};
+\node at (0,-3.85) {$128$ irreducible factors $X^2-\zeta^{2j+1}$};
+\end{tikzpicture}
+\caption{Recursive splitting in the ML-KEM quotient ring. The final line
+specifies the set of leaves, not their traversal order.}
+\label{fig:tree}
+\end{figure}
+After seven stages the factors have degree two; Proposition~\ref{prop:irreducible}
+precludes an eighth binary split over the base field.
+Applying Proposition~\ref{prop:forward} at every split computes the CRT
+map in $7\cdot128=896$ scalar butterflies.
+
+For an explicit independent description, write
+$f(X)=f_e(X^2)+Xf_o(X^2)$, with
+\[
+f_e(Y)=\sum_{i=0}^{127}a_{2i}Y^i,\qquad
+f_o(Y)=\sum_{i=0}^{127}a_{2i+1}Y^i.
+\]
+At $\gamma_j=\zeta^{2j+1}$, the quadratic component is
+\begin{equation}\label{eq:directkem}
+f_e(\gamma_j)+Xf_o(\gamma_j)\pmod{X^2-\gamma_j}.
+\end{equation}
+This is a direct Horner-evaluation oracle for the forward transform.
+Writing $\omega=\zeta^2$, a primitive 128th root, gives
+\[
+f_e(\gamma_j)=\sum_{i=0}^{127}(a_{2i}\zeta^i)\omega^{ij},\qquad
+f_o(\gamma_j)=\sum_{i=0}^{127}(a_{2i+1}\zeta^i)\omega^{ij}.
+\]
+The CRT map is therefore two twisted length-128 DFTs. The inverse can
+also be evaluated directly: if $u_j=f_e(\gamma_j)$ and $v_j=f_o(\gamma_j)$,
+then orthogonality of the powers of $\omega$ gives
+\begin{align*}
+a_{2i}&=128^{-1}\zeta^{-i}\sum_{j=0}^{127}u_j\omega^{-ij},\\
+a_{2i+1}&=128^{-1}\zeta^{-i}\sum_{j=0}^{127}v_j\omega^{-ij}.
+\end{align*}
+By Section~\ref{sec:inverse}, the recursive inverse has the same final
+normalization $128^{-1}\equiv-26\pmod{3329}$, since $3329=26\cdot128+1$.
+These expressions use natural exponent order. The standardized root choice,
+bit-reversed factor order, twiddle tables, and exact reconciliation with
+FIPS 203 are deferred to the next stage of the mathematical development.
+
+\section{Quadratic-component multiplication}\label{sec:base}
+In the component $K[X]/(X^2-\gamma)$,
+\begin{equation}\label{eq:base}
+(a_0+a_1X)(b_0+b_1X)=
+(a_0b_0+\gamma a_1b_1)+(a_0b_1+a_1b_0)X.
+\end{equation}
+The two coefficients may be computed independently of all other CRT
+components. The cross-product sum suggests a packed multiply-accumulate
+implementation, but any such optimization must satisfy the applicable
+integer and Montgomery scaling bounds. For centered inputs the sum of
+two products has magnitude at most $2\cdot1664^2=5537792$.
+The definitive multiplication schedule and representation choices are
+reserved for subsequent development.
+
+\section{Scaling and lazy reduction}\label{sec:kemlazy}
+If a forward butterfly uses a centered Montgomery twiddle and an ordinary
+coefficient, the product after REDC is an ordinary representative in
+$[-3328,3328]$. With incoming magnitude at most $L$, the two outputs of
+\eqref{eq:butterfly} have magnitude at most $L+3328$.
+Starting with centered inputs, the stage bounds are therefore
+$L_j=1664+3328j$. In particular $L_7=24960<32768$ and the conservative
+product bound $24960\cdot1664=41533440$ lies within the signed REDC
+contract. Hence all seven forward stages can in principle retain signed
+16-bit coefficients without intervening normalization of the butterfly
+sums and differences. This argument does not establish bounds for inverse
+butterflies or multiplication of two lazy operands.
+
+Equation~\eqref{eq:accum} permits at most 775 centered products in a
+zero-based signed 32-bit accumulator, but only 39 if the sum is to be
+passed directly to the signed REDC contract above. These bounds motivate
+fixed schedules, not runtime magnitude tests. Subsequent inverse and
+matrix-vector schedules remain to be derived.
+
+\part{ML-DSA specialization}
+\section{Arithmetic over \texorpdfstring{$\F_{8380417}$}{F(8380417)}}\label{sec:dsafield}
+The ML-DSA prime is $q=8380417=1023\cdot2^{13}+1$.
+Unlike ML-KEM, it requires 23-bit canonical representatives; multiplication
+of normalized representatives can require more than 32 bits. The modular
+arithmetic strategy, representative bounds, and implementation choices
+will be developed separately, reusing Section~\ref{sec:reps}.
+
+\section{Complete linear factorization}\label{sec:dsafactor}
+Here $512\mid q-1$. For a primitive 512th root $\xi\in\F_q$,
+\[
+X^{256}+1=\prod_{j=0}^{255}(X-\xi^{2j+1}).
+\]
+Theorem~\ref{thm:degree} gives $d=1$ since $q\equiv1\pmod{512}$.
+There is no need to retain quadratic components.
+
+\section{The eight-stage NTT}\label{sec:dsantt}
+The same recursive CRT derivation applies, with one additional stage,
+for $8\cdot128=1024$ scalar butterflies. The inverse normalization is
+$256^{-1}$ in this field. The standardized root, factor order, twiddles,
+and detailed FIPS 204 reconciliation are deferred.
+
+\section{Componentwise multiplication and lazy reduction}
+The CRT representation has 256 scalar coordinates, so multiplication
+is componentwise field multiplication. Its specific scaling and reduction
+contracts, and the bounds for the forward and inverse transforms, remain
+future work. They must not be inferred from the ML-KEM integer bounds.
+
+\part{Common mathematical verification}
+\section{Independent arithmetic and polynomial oracles}\label{sec:oracle}
+The reference arithmetic uses ordinary widened integer operations and
+Euclidean remainder, independently of optimized reduction machinery.
+Root orders, factorization, direct evaluation, and the naive convolution
+\eqref{eq:convolution} provide independent checks of optimized transforms.
+For ML-KEM the direct evaluation and inverse sums in Section~\ref{sec:kemntt}
+are suitable reference maps once their ordering is reconciled with the
+standard. Analogous direct Fourier sums apply to ML-DSA.
+Reference widths must be justified separately for each modulus; a naive
+accumulation need not fit the same type as an optimized implementation.
+
+\section{Basis verification of linear transformations}\label{sec:basis}
+\begin{proposition}
+Two $K$-linear maps $L,M:K^n\to K^n$ are equal if they agree on the
+standard basis $e_0,\ldots,e_{n-1}$.
+\end{proposition}
+\begin{proof}
+Every $a$ is $\sum_i a_ie_i$, so linearity gives
+\[L(a)=\sum_i a_iL(e_i)=\sum_i a_iM(e_i)=M(a).\]
+\end{proof}
+This establishes a finite mathematical verification strategy for the
+forward and inverse transforms. It requires a separate argument that the
+implemented maps are linear as residue-class maps throughout their stated
+input contracts. Basis agreement alone is not a proof of that property
+for arbitrary machine code. Additional structured, boundary, and
+pseudorandom tests complement the mathematical argument.
+
+\section{Verification of bilinear multiplication}
+Two bilinear maps $B,C:K^n\times K^n\to K^n$ agree everywhere if they
+agree on all $n^2$ ordered basis pairs, by expanding both inputs in the
+basis. In particular, the expected negacyclic product of $e_i$ and $e_j$
+is $e_{i+j}$ if $i+j<n$, and $-e_{i+j-n}$ otherwise.
+This supplies a simple independent check of the entire transform,
+component multiplication, and inverse-transform pipeline, conditional on
+its established bilinearity. Direct dense polynomial comparisons also
+exercise the integer representative contracts and accumulation paths.
+
+\section{Integer bounds and fixed reduction schedules}
+Mathematical residue-class correctness, integer safety, secret-independent
+scheduling, machine-level execution, and physical timing are separate
+assurance obligations. Bounds must be derived for all valid inputs and
+for each stage of a lazy computation. Source-level absence of branches
+does not guarantee secret-independent machine code. Compiler-generated
+control flow, addressing, instruction latency, and eventual linked-code
+and hardware evidence belong in the engineering assurance records.
+No constant-time or physical leakage-resistance claim is established by
+this manuscript.
+
+\part{Probability, sampling, and noise (planned)}
+\section{Discrete Gaussians and bounded distributions}
+Planned: discrete Gaussian distributions on $\Z$ and Euclidean lattices;
+reduction modulo $q$; centered binomial and bounded uniform distributions;
+statistical distance; independence, covariance, concentration, and tail
+bounds. Discrete Gaussians are relevant to the broader lattice theory,
+but neither standardized ML-KEM nor ML-DSA directly requires discrete
+Gaussian sampling. Their prescribed sampling algorithms remain normative.
+
+\section{Noise propagation and transformed distributions}
+For an invertible $K$-linear transform $T$ and a random coefficient vector
+$A\in K^n$, the pushforward distribution satisfies
+\[
+\Pr[T(A)=y]=\Pr[A=T^{-1}y].
+\]
+Thus joint entropy is preserved, but marginal distributions and coordinate
+independence need not be preserved. Nearly uniform marginals can coexist
+with a highly nonuniform joint distribution. Small centered coefficient
+bounds generally do not imply small centered NTT-coordinate bounds.
+Planned work includes finite-abelian-group Fourier analysis of these
+probability measures, noise propagation under negacyclic multiplication,
+and quantitative decryption correctness and failure bounds.
+
+\section{Sampling and signing rejection}
+Planned: standardized sampling, rejection sampling, correctness,
+response bounds, and security implications. For illustration only, a
+scalar response $z=y+t$ with a uniform bounded mask $y$ has support
+translated by $t$. Conditioning on a common acceptance interval can remove
+that dependence in this scalar model. The actual ML-DSA signing conditions
+require their own analysis and cannot be replaced by this illustration.
+
+\section{Separate future research: translation of probability measures}
+A normalizable probability mass function on $\Z$ cannot be invariant
+under a nonzero integer translation: any positive mass would repeat on
+an infinite arithmetic progression. For a discrete Gaussian on $\Z^h$
+with mass proportional to $\exp(-\|y\|^2/(2\sigma^2))$, the ratio of
+translated to original mass is
+\[
+\frac{p_\sigma(z-t)}{p_\sigma(z)}=
+\exp\left(\frac{2\langle z,t\rangle-\|t\|^2}{2\sigma^2}\right).
+\]
+These observations motivate studying statistical distance versus response
+norms, and possible rejection-free signing constructions as independent
+research. They neither establish an impossibility theorem for rejection-free
+lattice signatures nor justify a change to standardized ML-DSA. No such
+change is planned for embedded-crypto.
+
+\begin{thebibliography}{9}
+\bibitem{fips203} National Institute of Standards and Technology.
+\emph{Module-Lattice-Based Key-Encapsulation Mechanism Standard}.
+FIPS 203, August 2024. \url{https://doi.org/10.6028/NIST.FIPS.203}.
+\bibitem{fips204} National Institute of Standards and Technology.
+\emph{Module-Lattice-Based Digital Signature Standard}.
+FIPS 204, August 2024. \url{https://doi.org/10.6028/NIST.FIPS.204}.
+\end{thebibliography}
+\end{document}
